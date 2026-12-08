@@ -157,6 +157,9 @@ func (s *Service) PlaceBooking(ctx context.Context, p identity.Principal, in Pla
 			return err
 		}
 		out = pl.Booking
+		if b := pl.Booking; b.Status == rentals.StatusPendingConfirmation && b.Policy.Confirmation.Mode == rentals.ConfirmByStaff {
+			return s.notifyWith(func(n Notifier) error { return n.ShopNewBooking(ctx, tx, b.Code) })
+		}
 		return nil
 	})
 	if err != nil {

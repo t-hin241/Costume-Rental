@@ -154,7 +154,10 @@ func (s *Service) DecideFee(ctx context.Context, p identity.Principal, id rental
 			if err := a.Approve(b, p, now); err != nil {
 				return false, err
 			}
-			return false, s.chargeFee(ctx, tx, l, *a, now)
+			if err := s.chargeFee(ctx, tx, l, *a, now); err != nil {
+				return false, err
+			}
+			return false, s.notifyWith(func(n Notifier) error { return n.FeeApproved(ctx, tx, b.CustomerID, b.Code, a.Kind, a.Amount) })
 		case FeeReject:
 			return false, a.Reject(p, note, now)
 		case FeeDispute:

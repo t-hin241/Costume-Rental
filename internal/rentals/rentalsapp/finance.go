@@ -130,8 +130,6 @@ type ledgerChange func(tx pgx.Tx, b *rentals.Booking, l *payments.Ledger, now ti
 
 func (s *Service) withLedger(ctx context.Context, id rentals.BookingID, fn ledgerChange) (*payments.Ledger, error) {
 	var out *payments.Ledger
-	var changed *rentals.Booking
-	var done []rentals.Transition
 	err := postgres.InTx(ctx, s.pool, func(tx pgx.Tx) error {
 		b, bv, err := rentalspg.LoadBooking(ctx, tx, id, true)
 		if err != nil {
@@ -156,18 +154,20 @@ func (s *Service) withLedger(ctx context.Context, id rentals.BookingID, fn ledge
 			if err := s.record(ctx, tx, ts...); err != nil {
 				return err
 			}
+			if err := s.tell(ctx, tx, b, ts); err != nil {
+				return err
+			}
 		}
 		// A fee waived or lowered after the booking ended changes its revenue.
 		if _, err := taxapp.SyncBooking(ctx, tx, b, now); err != nil {
 			return err
 		}
-		out, changed, done = l, b, ts
+		out = l
 		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("ledger of booking %s: %w", id, err)
 	}
-	s.tell(ctx, changed, done)
 	return out, nil
 }
 
@@ -197,10 +197,8 @@ func (s *Service) RecordPayment(ctx context.Context, p identity.Principal, id re
 	slices.SortFunc(portions, func(a, b payments.Portion) int { return strings.Compare(string(a.Bucket), string(b.Bucket)) })
 	var out payments.Payment
 	var mod *rentals.Modification
-	var booking *rentals.Booking
-	confirmed := false
 	_, err := s.withLedger(ctx, id, func(tx pgx.Tx, b *rentals.Booking, l *payments.Ledger, now time.Time) ([]rentals.Transition, error) {
-		mod, booking, confirmed = nil, b, false
+		mod = nil
 		var mv rentalspg.Version
 		if in.ModificationRef != "" {
 			// Taken while holding the booking, like every modification lock.
@@ -231,15 +229,16 @@ func (s *Service) RecordPayment(ctx context.Context, p identity.Principal, id re
 		if err != nil {
 			return nil, err
 		}
-		confirmed = len(ts) > 0
+		if len(ts) > 0 {
+			if err := s.tellModification(ctx, tx, b, mod); err != nil {
+				return nil, err
+			}
+		}
 		more, err := autoConfirm(b, l, now)
 		return append(ts, more...), err
 	})
 	if err != nil {
 		return payments.Payment{}, err
-	}
-	if confirmed {
-		s.tellModification(ctx, booking, mod)
 	}
 	return out, nil
 }
@@ -358,14 +357,18 @@ func (s *Service) RecordCounterRefund(ctx context.Context, p identity.Principal,
 	if err := p.Require(identity.PermPaymentRecord); err != nil {
 		return nil, err
 	}
-	return s.withLedger(ctx, id, func(tx pgx.Tx, _ *rentals.Booking, l *payments.Ledger, now time.Time) ([]rentals.Transition, error) {
+	return s.withLedger(ctx, id, func(tx pgx.Tx, b *rentals.Booking, l *payments.Ledger, now time.Time) ([]rentals.Transition, error) {
 		if in.PaidAt.IsZero() {
 			in.PaidAt = now
 		}
 		if err := l.RecordCounterRefund(refund, in, p.Actor(), now); err != nil {
 			return nil, err
 		}
-		return nil, s.auditRefund(ctx, tx, l, refund, "refund.completed", string(in.Method)+" "+in.Reference, p.Actor(), now)
+		if err := s.auditRefund(ctx, tx, l, refund, "refund.completed", string(in.Method)+" "+in.Reference, p.Actor(), now); err != nil {
+			return nil, err
+		}
+		i := slices.IndexFunc(l.Refunds, func(r payments.Refund) bool { return r.ID == refund })
+		return nil, s.notifyWith(func(n Notifier) error { return n.RefundPaid(ctx, tx, b.CustomerID, b.Code, l.Refunds[i].Amount) })
 	})
 }
 

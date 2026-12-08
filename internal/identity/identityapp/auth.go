@@ -31,16 +31,16 @@ type PasswordHasher interface {
 	Verify(ctx context.Context, password, encoded string) (ok, rehash bool, err error)
 }
 
-// Notifier delivers account emails. It is called after the transaction
-// commits and must not block on delivery (notifications.Queue sends in the
-// background), so neither the response nor its timing reveals whether an
-// account exists; a failure is logged and never changes the response.
+// Notifier writes account emails into the caller's transaction q
+// (notifications.AccountMail, T06); a dispatcher sends them after commit.
+// It never talks to the mail server, so neither the response nor its
+// timing depends on delivery or reveals whether an account exists.
 type Notifier interface {
-	VerifyEmail(ctx context.Context, email, token string, expiresAt time.Time) error
-	PasswordReset(ctx context.Context, email, token string, expiresAt time.Time) error
+	VerifyEmail(ctx context.Context, q postgres.Querier, email, token string, expiresAt time.Time) error
+	PasswordReset(ctx context.Context, q postgres.Querier, email, token string, expiresAt time.Time) error
 	// AccountExists tells the owner of a verified email that someone tried
 	// to register it again.
-	AccountExists(ctx context.Context, email string) error
+	AccountExists(ctx context.Context, q postgres.Querier, email string) error
 }
 
 // AuthConfig holds the authentication settings (decisions D23 and D24).
@@ -167,7 +167,10 @@ func (a *Auth) Register(ctx context.Context, email, password string) error {
 		if err := identitypg.InsertToken(ctx, tx, identitypg.TokenEmailVerify, tokenHash, u.ID, u.CreatedAt, expiresAt); err != nil {
 			return err
 		}
-		return a.audit(ctx, tx, identity.UserActor(u.ID), "user.register", "user", string(u.ID), audit.ResultSuccess, "", nil)
+		if err := a.audit(ctx, tx, identity.UserActor(u.ID), "user.register", "user", string(u.ID), audit.ResultSuccess, "", nil); err != nil {
+			return err
+		}
+		return a.notify.VerifyEmail(ctx, tx, normalized, token, expiresAt)
 	})
 	if errors.Is(err, postgres.ErrDuplicate) {
 		return a.registerTaken(ctx, normalized)
@@ -175,7 +178,6 @@ func (a *Auth) Register(ctx context.Context, email, password string) error {
 	if err != nil {
 		return fmt.Errorf("register: %w", err)
 	}
-	a.send(ctx, "verify-email", u.ID, func() error { return a.notify.VerifyEmail(ctx, normalized, token, expiresAt) })
 	return nil
 }
 
@@ -187,7 +189,10 @@ func (a *Auth) registerTaken(ctx context.Context, email string) error {
 	if !creds.EmailVerified && creds.Status == identity.UserActive {
 		return a.issueVerification(ctx, creds)
 	}
-	a.send(ctx, "account-exists", creds.UserID, func() error { return a.notify.AccountExists(ctx, email) })
+	err = postgres.InTx(ctx, a.svc.pool, func(tx pgx.Tx) error { return a.notify.AccountExists(ctx, tx, email) })
+	if err != nil {
+		return fmt.Errorf("register: %w", err)
+	}
 	return nil
 }
 
@@ -214,12 +219,14 @@ func (a *Auth) issueVerification(ctx context.Context, creds identitypg.Credentia
 	now := a.svc.now().UTC()
 	expiresAt := now.Add(a.cfg.VerifyTokenTTL)
 	err := postgres.InTx(ctx, a.svc.pool, func(tx pgx.Tx) error {
-		return identitypg.InsertToken(ctx, tx, identitypg.TokenEmailVerify, tokenHash, creds.UserID, now, expiresAt)
+		if err := identitypg.InsertToken(ctx, tx, identitypg.TokenEmailVerify, tokenHash, creds.UserID, now, expiresAt); err != nil {
+			return err
+		}
+		return a.notify.VerifyEmail(ctx, tx, creds.Email, token, expiresAt)
 	})
 	if err != nil {
 		return fmt.Errorf("issue verification for %s: %w", creds.UserID, err)
 	}
-	a.send(ctx, "verify-email", creds.UserID, func() error { return a.notify.VerifyEmail(ctx, creds.Email, token, expiresAt) })
 	return nil
 }
 
@@ -540,13 +547,15 @@ func (a *Auth) RequestPasswordReset(ctx context.Context, email string) error {
 		if err := identitypg.InsertToken(ctx, tx, identitypg.TokenPasswordReset, tokenHash, creds.UserID, now, expiresAt); err != nil {
 			return err
 		}
-		return a.audit(ctx, tx, identity.SystemActor("password-reset"), "user.password_reset_request", "user", string(creds.UserID),
-			audit.ResultSuccess, "", nil)
+		if err := a.audit(ctx, tx, identity.SystemActor("password-reset"), "user.password_reset_request", "user", string(creds.UserID),
+			audit.ResultSuccess, "", nil); err != nil {
+			return err
+		}
+		return a.notify.PasswordReset(ctx, tx, normalized, token, expiresAt)
 	})
 	if err != nil {
 		return fmt.Errorf("request password reset: %w", err)
 	}
-	a.send(ctx, "password-reset", creds.UserID, func() error { return a.notify.PasswordReset(ctx, normalized, token, expiresAt) })
 	return nil
 }
 
@@ -651,14 +660,6 @@ func (a *Auth) replacePassword(ctx context.Context, tx pgx.Tx, id identity.UserI
 	}
 	_, err := identitypg.RevokeUserSessions(ctx, tx, id, keepSession, reason, now)
 	return err
-}
-
-// send hands a message to the notifier; a failure (e.g. a full queue) is
-// logged and never fails the use case.
-func (a *Auth) send(ctx context.Context, kind string, user identity.UserID, fn func() error) {
-	if err := fn(); err != nil {
-		slog.WarnContext(ctx, "account email not sent", "kind", kind, "user_id", user, "error", err)
-	}
 }
 
 func (a *Auth) audit(ctx context.Context, tx pgx.Tx, actor identity.Actor, action, resourceType, resourceID string,

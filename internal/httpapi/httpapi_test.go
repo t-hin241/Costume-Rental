@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base32"
@@ -23,10 +24,13 @@ import (
 	"webee_rentor/internal/identity"
 	"webee_rentor/internal/identity/argon2id"
 	"webee_rentor/internal/identity/identityapp"
+	"webee_rentor/internal/identity/identitypg"
 	"webee_rentor/internal/identity/totp"
 	"webee_rentor/internal/inventory/inventoryapp"
 	"webee_rentor/internal/media/mediaapp"
 	"webee_rentor/internal/media/mediafs"
+	"webee_rentor/internal/notifications"
+	"webee_rentor/internal/platform/postgres"
 	"webee_rentor/internal/platform/postgres/pgtest"
 	"webee_rentor/internal/platform/ratelimit"
 	"webee_rentor/internal/platform/secretbox"
@@ -49,14 +53,16 @@ type outbox struct {
 	verify map[string]string
 }
 
-func (o *outbox) VerifyEmail(_ context.Context, email, token string, _ time.Time) error {
+func (o *outbox) VerifyEmail(_ context.Context, _ postgres.Querier, email, token string, _ time.Time) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.verify[email] = token
 	return nil
 }
-func (o *outbox) PasswordReset(context.Context, string, string, time.Time) error { return nil }
-func (o *outbox) AccountExists(context.Context, string) error                    { return nil }
+func (o *outbox) PasswordReset(context.Context, postgres.Querier, string, string, time.Time) error {
+	return nil
+}
+func (o *outbox) AccountExists(context.Context, postgres.Querier, string) error { return nil }
 
 // testImageLimit is the largest upload the test server accepts.
 const testImageLimit = 64 << 10
@@ -105,7 +111,28 @@ func newAPI(t *testing.T, o options) *api {
 	}
 	shop := pgtest.NewClock(pgtest.Now)
 	stock := inventoryapp.New(f.Pool, inventoryapp.WithClock(shop.Now))
-	bookings := rentalsapp.New(f.Pool, loc, rentalsapp.WithClock(shop.Now))
+	// The real booking mail and outbox: every change writes its emails in
+	// its own transaction, as on a server (T06).
+	sealer, err := secretbox.New(bytes.Repeat([]byte{5}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	emails, err := notifications.NewOutbox(sealer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bookingMail, err := notifications.NewBookingMail(emails.Apply(notifications.WithOutboxClock(shop.Now)), "Cửa hàng thử", "shop@example.test",
+		func(ctx context.Context, q postgres.Querier, id identity.UserID) (string, error) {
+			people, err := identitypg.Contacts(ctx, q, []identity.UserID{id})
+			if err != nil {
+				return "", err
+			}
+			return people[id].Email, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bookings := rentalsapp.New(f.Pool, loc, rentalsapp.WithClock(shop.Now), rentalsapp.WithNotifier(bookingMail))
 	mediaDir := t.TempDir()
 	images, err := mediafs.New(mediaDir)
 	if err != nil {
