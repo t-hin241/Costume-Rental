@@ -54,8 +54,8 @@ func (t *Task) CloseUnfulfilled(p identity.Principal, follow FollowUp, reason st
 	switch follow {
 	case FollowUpNewShipment, FollowUpAtStore:
 	case FollowUpEndBooking:
-		if t.Direction != Outbound {
-			return domainerr.Invalid("follow_up", "only an undelivered outbound shipment can end the booking")
+		if t.Direction != Outbound || t.ComplaintRef != "" {
+			return domainerr.Invalid("follow_up", "only the booking's own undelivered outbound shipment can end the booking")
 		}
 	default:
 		return domainerr.Invalid("follow_up", "unknown follow-up")
@@ -83,7 +83,7 @@ func (t *Task) FollowUpTask(req NewTaskRequest) (*Task, error) {
 	if t.Status != StatusClosedUnfulfilled || t.FollowUp != FollowUpNewShipment || t.ReplacedBy != "" {
 		return nil, fmt.Errorf("task %s from %s: %w", t.ID, t.Status, ErrInvalidTransition)
 	}
-	if req.ID == t.ID || req.BookingRef != t.BookingRef || req.CustomerID != t.CustomerID || req.Direction != t.Direction {
+	if req.ID == t.ID || req.BookingRef != t.BookingRef || req.CustomerID != t.CustomerID || req.Direction != t.Direction || req.ComplaintRef != t.ComplaintRef {
 		return nil, fmt.Errorf("task %s follow-up: %w", t.ID, ErrShipmentMismatch)
 	}
 	if !req.CustomerFee.IsZero() {

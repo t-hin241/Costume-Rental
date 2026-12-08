@@ -1,6 +1,6 @@
 import { api } from './client';
 import type {
-  AdminBundle, AdminItem, AdminUser, Asset, AssetAction, AssetHistoryEntry, AssetStatus, AuditEvent, Availability, BookingDetail, ContactNote, ContactOutcome,
+  AdminBundle, AdminItem, AdminUser, Asset, AssetAction, AssetHistoryEntry, AssetStatus, AuditEvent, Availability, BookingDetail, Complaint, ComplaintInput, ContactNote, ContactOutcome,
   BookingInput, BookingStatus, BookingSummary, Bucket, Campaign, CancellationPreview, Category, Condition, Dashboard, DeliveryFault, DeliveryStatus,
   DeliveryTask, FeeAssessment, FeeKind, FollowUp, LegMode,
   FulfillmentOptions, LoginResult, MFAEnrollment, Modification, ModificationInput, Money, OfferingDetail, OfferingKind, OfferingPage, OpsAlerts, OpsOverview, Page,
@@ -211,6 +211,22 @@ export const deliveryApi = {
   receive: (id: string) => api<DeliveryTask>(`${task(id)}/received`, { method: 'POST' }),
   close: (id: string, body: CloseShipmentInput) => api<DeliveryTask>(`${task(id)}/close`, { method: 'POST', body }),
   collect: (id: string) => api<DeliveryTask>(`${task(id)}/collected`, { method: 'POST' }),
+};
+
+const complaint = (id: string) => `/delivery-complaints/${encodeURIComponent(id)}`;
+
+export const complaintApi = {
+  raise: (bookingId: string, body: ComplaintInput) => api<BookingDetail>(`${booking(bookingId)}/delivery-complaints`, { method: 'POST', body }),
+  queue: () => api<{ items: (Complaint & { booking: BookingSummary })[] }>('/delivery-complaints'),
+  /** Wrong or damaged items need the collection window. */
+  accept: (id: string, body: { fault: DeliveryFault; note: string; collection_date?: string; collection_window_id?: string }) =>
+    api<BookingDetail>(`${complaint(id)}/accept`, { method: 'POST', body }),
+  reject: (id: string, note: string) => api<BookingDetail>(`${complaint(id)}/reject`, { method: 'POST', body: { note } }),
+  replace: (id: string, body: { note: string; shipment_code: string; date: string; window_id: string }) =>
+    api<BookingDetail>(`${complaint(id)}/replace`, { method: 'POST', body }),
+  refund: (id: string, note: string) => api<BookingDetail>(`${complaint(id)}/refund`, { method: 'POST', body: { note } }),
+  /** A private photo; only the uploader may attach it. */
+  uploadEvidence: (file: File) => api<{ name: string; url: string }>('/evidence', { method: 'POST', file }),
 };
 
 export const opsApi = {

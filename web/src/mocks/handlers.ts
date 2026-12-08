@@ -1061,8 +1061,25 @@ export const handlers: HttpHandler[] = [
     db.support.unshift(created);
     return json(created, 201);
   }),
-  // Delivery runs in manual mode on the real server; the mock keeps no shipments.
+  // Delivery runs in manual mode on the real server; the mock keeps no shipments,
+  // so delivery complaints (D20) never apply here.
   get('/bookings/:id/deliveries', () => json({ items: [] })),
+  get('/delivery-complaints', () => {
+    requirePerm('delivery.read_all');
+    return json({ items: [] });
+  }),
+  post('/bookings/:id/delivery-complaints', ({ params }) => {
+    bookingAccess(params.id);
+    throw new Refused(400, 'rentals.complaint_not_allowed');
+  }),
+  post('/delivery-complaints/:id/:decision', () => {
+    requirePerm('delivery.manage');
+    throw new Refused(404, 'storage.not_found');
+  }),
+  post('/evidence', () => {
+    requirePerm('complaint.create_own', 'delivery.manage');
+    throw new Refused(409, 'media.evidence_unavailable');
+  }),
   get('/delivery/tasks', ({ request }) => {
     requirePerm('delivery.read_all');
     return json(paged([], new URL(request.url)));

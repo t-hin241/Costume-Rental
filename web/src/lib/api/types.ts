@@ -219,6 +219,8 @@ export interface DeliveryTask {
   can_collect_at_store: boolean;
   can_end_booking: boolean;
   awaiting_follow_up: boolean;
+  /** Set on a free replacement (OUTBOUND) or collection (RETURN) for a delivery complaint. */
+  complaint_id: string | null;
 }
 
 export interface BookingLineInput {
@@ -371,7 +373,43 @@ export type BookingAction =
   /** Ask to extend a rented booking. */
   | 'extend'
   /** Staff: record reaching, or trying to reach, the customer. */
-  | 'note_contact';
+  | 'note_contact'
+  /** Report a problem with a courier delivery, within the complaint window (D20). */
+  | 'complain';
+
+export type ComplaintKind = 'MISSING_ITEM' | 'WRONG_ITEM' | 'DAMAGED_ON_ARRIVAL';
+
+export type ComplaintStatus = 'OPEN' | 'REJECTED' | 'ACCEPTED' | 'RESOLVED_REPLACEMENT' | 'RESOLVED_REFUND';
+
+/** What staff may do with a complaint now, decided by the backend. */
+export type ComplaintAction = 'accept' | 'reject' | 'replace' | 'refund';
+
+/** A delivery complaint (decision D20). Evidence entries are URLs readable only by those allowed. */
+export interface Complaint {
+  id: string;
+  booking_id: string;
+  kind: ComplaintKind;
+  status: ComplaintStatus;
+  items: { asset_id: string; asset_code: string }[];
+  description: string;
+  evidence: string[];
+  raised_by: 'CUSTOMER' | 'STAFF';
+  raised_at: string;
+  fault: DeliveryFault | null;
+  decided_at: string | null;
+  decision_note: string;
+  credit: Money | null;
+  shipments: { id: string; direction: DeliveryDirection; status: DeliveryStatus }[];
+  actions: ComplaintAction[];
+}
+
+export interface ComplaintInput {
+  kind: ComplaintKind;
+  asset_ids: string[];
+  description: string;
+  /** Names returned by the evidence upload. */
+  evidence: string[];
+}
 
 export interface CustomerRef {
   id: string;
@@ -605,6 +643,8 @@ export interface BookingDetail extends BookingSummary {
   modification: Modification | null;
   /** Staff notes on reaching the customer, newest first; empty for customers. */
   contact_notes: ContactNote[];
+  /** Delivery complaints, oldest first. */
+  complaints: Complaint[];
 }
 
 export type ModificationStatus = 'REQUESTED' | 'QUOTED' | 'AWAITING_PAYMENT' | 'CONFIRMED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED';

@@ -549,6 +549,8 @@ export function detailOf(b: MockBooking, can: (p: string) => boolean, own: boole
       return { ...i, actions, allocation_id: actions.length > 0 ? i.allocation_id : null };
     }),
     contact_notes: can('booking.read_all') ? [...(b.contact_notes ?? [])].reverse() : [],
+    // The mock keeps no courier deliveries, so no booking can carry a delivery complaint.
+    complaints: [],
     transitions: [...b.transitions].reverse(),
     finance: {
       ...financeOf(b),

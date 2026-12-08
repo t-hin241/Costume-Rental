@@ -115,6 +115,8 @@ type Detail struct {
 	// ContactNotes are staff notes on reaching the customer, newest first;
 	// empty for a reader who does not read every booking.
 	ContactNotes []ContactNoteView
+	// Complaints are the booking's delivery complaints, oldest first.
+	Complaints []ComplaintView
 }
 
 func (s *Service) contacts(ctx context.Context, q postgres.Querier, bs []*rentals.Booking) (map[identity.UserID]identity.Contact, error) {
@@ -321,6 +323,9 @@ func (s *Service) View(ctx context.Context, p identity.Principal, id rentals.Boo
 	d.RefundActions = refundActions(l, p)
 	d.Actions = b.Actions(p, factsOf(l, fees), s.now().UTC())
 	if d.Modification, err = s.openModification(ctx, s.pool, p, scope, b); err != nil {
+		return Detail{}, err
+	}
+	if d.Complaints, err = s.complaintViews(ctx, p, b); err != nil {
 		return Detail{}, err
 	}
 	return d, nil

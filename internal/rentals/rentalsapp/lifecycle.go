@@ -260,6 +260,10 @@ func (s *Service) RecordReturn(ctx context.Context, p identity.Principal, id ren
 		if err != nil {
 			return nil, err
 		}
+		// Delivery tasks are locked before assets.
+		if err := s.cancelSettledCollections(ctx, tx, b, p.Actor(), now); err != nil {
+			return nil, err
+		}
 		assets, err := inventorypg.LockAssets(ctx, tx, returned)
 		if err != nil {
 			return nil, err

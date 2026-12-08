@@ -115,10 +115,11 @@ func (s *Service) saveTask(ctx context.Context, q postgres.Querier, t *delivery.
 	return auditpg.Append(ctx, q, e)
 }
 
-// openTask finds the booking's shipment in progress for a direction.
+// openTask finds the booking's own shipment in progress for a direction;
+// complaint shipments are not the booking's legs.
 func openTask(tasks []deliverypg.Stored, dir delivery.Direction) (deliverypg.Stored, bool) {
 	for _, st := range tasks {
-		if st.Task.Direction == dir && st.Task.Status != delivery.StatusCancelled && st.Task.Status != delivery.StatusClosedUnfulfilled {
+		if st.Task.Direction == dir && st.Task.ComplaintRef == "" && st.Task.Status != delivery.StatusCancelled && st.Task.Status != delivery.StatusClosedUnfulfilled {
 			return st, true
 		}
 	}
@@ -244,6 +245,10 @@ func (s *Service) RecordDeliveryEvent(ctx context.Context, p identity.Principal,
 			}
 			at = in.At.UTC()
 		}
+		if t.ComplaintRef != "" {
+			ts, err := s.complaintTaskEvent(ctx, tx, p, b, t, in, at)
+			return ts, nil, err
+		}
 		switch {
 		case in.Status == delivery.StatusPickupFailed || in.Status == delivery.StatusDeliveryFailed || in.Status == delivery.StatusReturnFailed:
 			out, err := t.ManualAttempt(p, in.Status, in.Fault, in.GaveUp, in.Reason, in.Evidence, at)
@@ -279,7 +284,10 @@ func (s *Service) RecordDeliveryEvent(ctx context.Context, p identity.Principal,
 				}
 			}
 			tr, err := b.RecordCourierPickup(p.Actor(), out, at)
-			return []rentals.Transition{tr}, nil, err
+			if err != nil {
+				return nil, nil, err
+			}
+			return []rentals.Transition{tr}, nil, s.cancelSettledCollections(ctx, tx, b, p.Actor(), now)
 		}
 		return nil, nil, domainerr.Invalid("status", fmt.Sprintf("%s cannot be recorded on a %s shipment here", in.Status, t.Direction))
 	})
@@ -319,6 +327,9 @@ func (s *Service) ClassifyDeliveryAttempt(ctx context.Context, p identity.Princi
 		if err := t.ClassifyAttempt(p.Actor(), attempt, fault, reason); err != nil {
 			return nil, nil, err
 		}
+		if t.ComplaintRef != "" {
+			return nil, nil, nil // a complaint shipment's attempts never touch the booking
+		}
 		a, _ := t.Attempt(attempt)
 		ts, err := attemptOnBooking(b, t, a, p.Actor())
 		return ts, nil, err
@@ -340,6 +351,10 @@ func (s *Service) ReceiveReturnParcel(ctx context.Context, p identity.Principal,
 	return s.withTask(ctx, p, id, "delivery.received_at_store", "", func(tx pgx.Tx, b *rentals.Booking, t *delivery.Task, now time.Time) ([]rentals.Transition, *delivery.Task, error) {
 		if err := t.ReceiveAtStore(p.Actor(), now); err != nil {
 			return nil, nil, err
+		}
+		if t.ComplaintRef != "" {
+			ts, err := s.receiveCollection(ctx, tx, p, b, t, now)
+			return ts, nil, err
 		}
 		var back []inventory.AssetID
 		for _, it := range b.Items {
@@ -396,7 +411,7 @@ func (s *Service) CloseShipment(ctx context.Context, p identity.Principal, id de
 			n, err := t.FollowUpTask(delivery.NewTaskRequest{
 				ID: delivery.TaskID(s.newID()), BookingRef: t.BookingRef, CustomerID: t.CustomerID, Direction: t.Direction,
 				ProviderCode: t.ProviderCode, Store: store, Customer: customer, Window: window, Parcel: t.Parcel,
-				CustomerFee: money.Zero(t.CustomerFee.Currency()), Now: now,
+				CustomerFee: money.Zero(t.CustomerFee.Currency()), ComplaintRef: t.ComplaintRef, Now: now,
 			})
 			return nil, n, err
 		case delivery.FollowUpEndBooking:
@@ -454,6 +469,9 @@ func (s *Service) endUndelivered(ctx context.Context, q postgres.Querier, b *ren
 // carrier gave up on (follow-up AT_STORE).
 func (s *Service) CollectAtStore(ctx context.Context, p identity.Principal, id delivery.TaskID) (*delivery.Task, error) {
 	return s.withTask(ctx, p, id, "delivery.collected_at_store", "", func(tx pgx.Tx, b *rentals.Booking, t *delivery.Task, now time.Time) ([]rentals.Transition, *delivery.Task, error) {
+		if t.ComplaintRef != "" {
+			return nil, nil, fmt.Errorf("task %s is a complaint shipment: %w", t.ID, delivery.ErrInvalidTransition)
+		}
 		tr, err := b.RecordCollectedAtStore(p.Actor(), t, now)
 		if err != nil {
 			return nil, nil, err

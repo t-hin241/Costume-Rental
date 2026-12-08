@@ -33,6 +33,8 @@ const (
 	DoExtend BookingAction = "extend"
 	// DoNoteContact: record reaching, or trying to reach, the customer.
 	DoNoteContact BookingAction = "note_contact"
+	// DoComplain: report a problem with a courier delivery (decision D20).
+	DoComplain BookingAction = "complain"
 )
 
 // ActionFacts are the money and fee facts the actions depend on.
@@ -94,6 +96,7 @@ func (b *Booking) Actions(p identity.Principal, f ActionFacts, now time.Time) []
 		add(DoExtend, b.Status == StatusRented)
 	}
 	add(DoNoteContact, b.contactable() && p.Can(identity.PermBookingReadAll) && can(ActionNoteContact))
+	add(DoComplain, b.complaintWindow(now) == nil && can(ActionComplain))
 	return out
 }
 

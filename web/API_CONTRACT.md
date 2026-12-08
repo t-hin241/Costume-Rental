@@ -16,7 +16,7 @@ Trạng thái ngày 2026-12-08: backend phục vụ mọi endpoint trong mục 2
 
 ### Trường `actions`
 
-`BookingDetail.actions`, `BookingItem.actions`, `Modification.actions`, `Asset.actions`, `FinanceRefund.actions`, `FeeAssessment.actions` liệt kê thao tác người gọi được làm **lúc này**, do backend tính từ trạng thái, quyền và ownership. Giao diện chỉ hiện nút theo danh sách này. Backend vẫn kiểm tra lại khi nhận lệnh.
+`BookingDetail.actions`, `BookingItem.actions`, `Complaint.actions`, `Modification.actions`, `Asset.actions`, `FinanceRefund.actions`, `FeeAssessment.actions` liệt kê thao tác người gọi được làm **lúc này**, do backend tính từ trạng thái, quyền và ownership. Giao diện chỉ hiện nút theo danh sách này. Backend vẫn kiểm tra lại khi nhận lệnh.
 
 ## 2. Endpoint
 
@@ -66,6 +66,9 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 | `POST /modifications/{id}/quote`, `/confirm` | `booking.modify_own`/`_any`, theo `actions` của thay đổi |
 | `POST /modifications/{id}/cancel` `{ note }` | `booking.modify_own`/`_any`. Khách rút yêu cầu đang mở |
 | `GET /bookings/{id}/deliveries` | own (`delivery.read_own`) hoặc `delivery.read_all`. Mỗi vận đơn: chiều, trạng thái, khung giờ, mã vận đơn, địa chỉ. Khách không nhận các trường xử lý nội bộ (`attempts`, `actions` rỗng). Nhân viên thấy đủ địa chỉ và SĐT người nhận theo cùng quy tắc D40, ngoài ra chỉ thấy tên, phường và 3 số cuối (D43) |
+| `POST /bookings/{id}/delivery-complaints` `{ kind, asset_ids, description, evidence }` | `complaint.create_own` (đơn của mình) hoặc `delivery.manage` (ghi thay khách). Xem mục "Khiếu nại sau khi nhận hàng". Trả `201` với `BookingDetail` |
+| `POST /evidence` | Đăng nhập, `complaint.create_own` hoặc `delivery.manage`; 30 lần/giờ/người. Body là chính file ảnh như `POST /admin/media/images`. Trả `201 { name, url, content_type, size }`; đưa `name` vào `evidence` của khiếu nại |
+| `GET /evidence/{name}` | Người tải lên, khách chủ đơn có khiếu nại dùng ảnh, hoặc `delivery.manage`; người khác nhận `404`. `Cache-Control: private, no-store` |
 | `GET`/`PUT /me/profile` | Đăng nhập |
 | `GET`/`POST /me/support-requests` | Đăng nhập. `booking_code` phải là đơn của chính khách |
 
@@ -99,6 +102,11 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 | `POST /inventory/assets/{id}/status` | Theo `actionPermissions` |
 | `POST /inventory/assets` | `inventory.manage`. `variant_id` nhận ID hoặc SKU |
 | `GET /support-requests`, `POST /support-requests/{id}/replies` | `support.handle` |
+| `GET /delivery-complaints` | `delivery.read_all`. Khiếu nại chờ nhân viên (`OPEN`, `ACCEPTED`), cũ nhất trước, mỗi mục kèm `booking` (tóm tắt đơn) |
+| `POST /delivery-complaints/{id}/accept` `{ fault, note, collection_date, collection_window_id }` | `delivery.manage`. `fault` là `STORE` hoặc `CARRIER` (lỗi khách thì từ chối). Sai/hỏng bắt buộc khung thu hồi: tạo ngay vận đơn lấy hàng miễn phí. Trả `BookingDetail` |
+| `POST /delivery-complaints/{id}/reject` `{ note }` | `delivery.manage`. Bắt buộc ghi chú, khách thấy |
+| `POST /delivery-complaints/{id}/replace` `{ note, shipment_code, date, window_id }` | `delivery.manage`. Giao bù miễn phí: giữ tài sản cùng size `READY` đến hết khoảng giữ hàng, ghi đã giao cho shipper với mã vận đơn đã đặt; hết hàng trả `409 inventory.insufficient` (khi đó hoàn tiền) |
+| `POST /delivery-complaints/{id}/refund` `{ note }` | `delivery.manage`. Hoàn tiền thuê theo tỷ lệ giá/ngày, làm tròn lên, mỗi món một lần; khoản hoàn chờ duyệt (`refund.approve`) |
 | `GET /delivery/tasks?open&page` | `delivery.read_all`. Vận đơn theo khung giờ; `open=true` (mặc định) chỉ còn vận đơn cần xử lý. Mỗi vận đơn có `actions` (`RECORD_SHIPMENT`, `MARK_READY`, `RECORD_EVENT`, `CLASSIFY_ATTEMPT`, `CLOSE`, `RECEIVE`, `CONFIRM_CANCELLED`), `awaiting_follow_up` (hãng đã ngừng thử) và `can_collect_at_store` |
 | `POST /delivery/tasks/{id}/shipment` `{ shipment_code }` | `delivery.manage`. Chế độ thủ công (D43): nhân viên tạo vận đơn trên ứng dụng của hãng rồi nhập mã. Chiều giao chỉ khi đơn đã xác nhận |
 | `POST /delivery/tasks/{id}/ready` | `delivery.manage`. Kiện đã đóng gói |
@@ -120,6 +128,12 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 #### Tài sản của đơn và liên hệ khách (T02)
 
 `BookingItem` có `allocation_id` và `actions` (`replace_asset`). `allocation_id` chỉ có giá trị khi `actions` không rỗng, tức nhân viên có `rental.prepare` và đơn chưa bàn giao, không có thay đổi mở; còn lại là `null`. `BookingDetail.contact_notes` là các lần liên hệ khách, mới nhất trước (tối đa 20), chỉ có với người có `booking.read_all`; khách nhận mảng rỗng. `BookingDetail.actions` có `note_contact` khi người gọi được ghi liên hệ (đơn chưa kết thúc).
+
+#### Khiếu nại sau khi nhận hàng (D20, D47)
+
+Chỉ đơn giao tận nơi đã được hãng giao, trong `complaint_window` (2 giờ) sau lúc giao; `BookingDetail.actions` có `complain` khi người gọi báo được. `kind`: `MISSING_ITEM`, `WRONG_ITEM`, `DAMAGED_ON_ARRIVAL`; `asset_ids` là tài sản của đơn; `description` bắt buộc; `evidence` là tên ảnh do chính người báo tải lên (`400 rentals.unknown_evidence`), sai/hỏng bắt buộc có (`400 rentals.evidence_required`), tối đa 5. Lỗi: `409 rentals.complaint_window_closed`, `400 rentals.complaint_not_allowed` (nhận tại quầy hoặc chưa giao), `409 rentals.complaint_duplicate` (món đã có khiếu nại đang mở).
+
+`BookingDetail.complaints[]` là `Complaint { id, booking_id, kind, status, items[{ asset_id, asset_code }], description, evidence[] (URL), raised_by (CUSTOMER/STAFF), raised_at, fault, decided_at, decision_note, credit, shipments[{ id, direction, status }], actions }`. `status`: `OPEN`, `REJECTED`, `ACCEPTED`, `RESOLVED_REPLACEMENT`, `RESOLVED_REFUND`. `actions` (chỉ `delivery.manage`): `accept`, `reject` khi `OPEN`; `replace` (còn trước hạn trả), `refund` (còn món chưa hoàn) khi `ACCEPTED`. Vận đơn có `complaint_id` là vận đơn giao bù (`OUTBOUND`) hoặc thu hồi (`RETURN`) của khiếu nại, miễn phí, xử lý bằng các route `/delivery/tasks/{id}/...` như vận đơn thường nhưng không đổi lịch thuê; đóng khi hãng ngừng thử không có hướng `END_BOOKING`.
 
 Đơn giao tận nơi: `POST /bookings/{id}/handover` là lúc giao kiện cho shipper và cần vận đơn chiều giao đã có mã (`409 delivery.shipment_required`). Phí giao lại: `POST /bookings/{id}/fees` với `kind: REDELIVERY`, `task_id`, `attempt_id`; số tiền lấy theo khu vực của đơn, tối đa một khoản mỗi vận đơn.
 
@@ -156,7 +170,7 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 | Phần | Hành vi hiện tại | Cần gì để chạy |
 |---|---|---|
 | Thanh toán trực tuyến | `online_payment_available: false`, `payment_options` rỗng. `POST /bookings/{id}/payment-sessions` và `GET /payment-sessions/{id}` trả `409 payments.gateway_unavailable`. Khách thanh toán tại quầy hoặc chuyển khoản, nhân viên ghi nhận | Chọn nhà cung cấp cổng, viết adapter và webhook (mục 4) |
-| Giao nhận tận nơi | Chạy ở chế độ thủ công (D43) khi đã nạp `config/delivery.yaml`; file hiện còn `???` (mã phường, địa chỉ cửa hàng) nên chưa bật. Không tích hợp hãng vận chuyển (D44). Chưa có khiếu nại sau khi nhận (D20) và đối soát cước | Điền cấu hình rồi chạy `cmd/policy -delivery` |
+| Giao nhận tận nơi | Chạy ở chế độ thủ công (D43) khi đã nạp `config/delivery.yaml`; file hiện còn `???` (mã phường, địa chỉ cửa hàng) nên chưa bật. Không tích hợp hãng vận chuyển (D44). Khiếu nại sau khi nhận đã chạy (D47); chưa có đối soát cước | Điền cấu hình rồi chạy `cmd/policy -delivery` |
 | Ưu đãi thành viên | Form không cho tạo `MEMBER_DISCOUNT` vì cần phân khúc khách | Định nghĩa phân khúc |
 
 ## 4. Thanh toán trực tuyến

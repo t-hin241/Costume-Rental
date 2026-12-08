@@ -1,6 +1,6 @@
 import type {
   AssessmentStatus, AssetAction, AssetStatus, AuditResult, BookingAction, BookingItemState, BookingStatus, Bucket,
-  CampaignStatus, ConflictKind, ContactOutcome, CampaignType, CatalogStatus, ChangeKind, ChargeKind, Condition, DeliveryDirection, DeliveryFault, DeliveryStatus, FeeKind, FollowUp, FundsRequirement, LegMode,
+  CampaignStatus, ComplaintKind, ComplaintStatus, ConflictKind, ContactOutcome, CampaignType, CatalogStatus, ChangeKind, ChargeKind, Condition, DeliveryDirection, DeliveryFault, DeliveryStatus, FeeKind, FollowUp, FundsRequirement, LegMode,
   ModificationAction, ModificationStatus, PaymentChannel, PaymentMethod, PaymentPurpose, PaymentState, PaymentStatus, RefundStatus, RetentionBlocker, Role, SupportStatus, SupportTopic, UserStatus,
   ReportGroup, RevenueCategory, RevenueMismatch, RevenueSource, ThresholdLevel, TxnKind,
 } from './api/types';
@@ -295,6 +295,19 @@ export const bookingActionLabel: Record<BookingAction, string> = {
   modify: 'Đổi size, bộ hoặc gói',
   extend: 'Gia hạn thuê',
   note_contact: 'Ghi liên hệ khách',
+  complain: 'Báo sự cố khi nhận hàng',
+};
+
+export const complaintKind: Record<ComplaintKind, string> = {
+  MISSING_ITEM: 'Thiếu món', WRONG_ITEM: 'Sai món hoặc sai size', DAMAGED_ON_ARRIVAL: 'Hỏng khi nhận',
+};
+
+export const complaintStatus: Record<ComplaintStatus, StatusLabel> = {
+  OPEN: { label: 'Chờ cửa hàng xác minh', tone: 'warning' },
+  REJECTED: { label: 'Không chấp nhận', tone: 'neutral' },
+  ACCEPTED: { label: 'Đã chấp nhận, đang khắc phục', tone: 'info' },
+  RESOLVED_REPLACEMENT: { label: 'Đã giao bù', tone: 'success' },
+  RESOLVED_REFUND: { label: 'Đã hoàn tiền thuê', tone: 'success' },
 };
 
 export const contactOutcome: Record<ContactOutcome, StatusLabel> = {

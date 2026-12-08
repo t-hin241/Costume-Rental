@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
@@ -148,11 +149,22 @@ func run(ctx context.Context) error {
 			slog.Warn("media folder not closed", "error", err)
 		}
 	}()
+	// Complaint photos are private: a subfolder the public media route cannot
+	// name (stored names have no slash).
+	evidenceStore, err := mediafs.New(filepath.Join(mediaDir, "private"))
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := evidenceStore.Close(); err != nil {
+			slog.Warn("evidence folder not closed", "error", err)
+		}
+	}()
 	inventorySvc := inventoryapp.New(pool)
 	rentalSvc := rentalsapp.New(pool, loc, rentalsapp.WithNotifier(bookingMail))
 	httpCfg.Services = &httpapi.Services{
 		Catalog: catalogapp.New(pool), Rentals: rentalSvc, Inventory: inventorySvc, Support: supportapp.New(pool),
-		Media:      mediaapp.New(pool, mediaStore, int64(mediaMaxBytes)),
+		Media:      mediaapp.New(pool, mediaStore, int64(mediaMaxBytes), mediaapp.WithEvidence(evidenceStore)),
 		Backoffice: backoffice.New(pool, loc, rentalSvc, inventorySvc), Retention: retentionapp.New(pool),
 		Tax: taxapp.New(pool, loc), Store: store,
 	}

@@ -17,6 +17,41 @@ function windowText(t: DeliveryTask): string {
   return `${formatDateTime(t.window_from)} – ${formatTime(t.window_until)}`;
 }
 
+/** The leg, or what a complaint shipment is for. */
+export function legLabel(t: Pick<DeliveryTask, 'direction' | 'complaint_id'>): string {
+  if (t.complaint_id) return t.direction === 'OUTBOUND' ? 'Giao bù (khiếu nại)' : 'Thu hồi món lỗi (khiếu nại)';
+  return deliveryDirection[t.direction];
+}
+
+/** A courier date and window; the window list follows the date. */
+export function CourierWindowPicker({ date, windowId, onChange, dateLabel = 'Ngày' }: {
+  date?: string; windowId?: string; onChange: (date: string | undefined, windowId: string | undefined) => void; dateLabel?: string;
+}) {
+  const calendar = useQuery({
+    queryKey: ['store-calendar', 'day', date, 'COURIER'],
+    queryFn: () => storeApi.calendar(date as string, date as string, 'COURIER'),
+    enabled: Boolean(date),
+  });
+  const windows = calendar.data?.days[0]?.slots ?? [];
+  return (
+    <>
+      <Field label={dateLabel} required>
+        <StoreCalendarPicker value={date} outbound="COURIER" onChange={(d) => onChange(d, undefined)} />
+      </Field>
+      {date && (
+        <Field label="Khung giờ" required>
+          {calendar.isPending ? <Skeleton height={40} /> : (
+            <Select value={windowId ?? ''} onChange={(e) => onChange(date, e.target.value || undefined)}>
+              <option value="">Chọn khung giờ</option>
+              {windows.map((w) => <option key={w.id} value={w.id}>{w.label}</option>)}
+            </Select>
+          )}
+        </Field>
+      )}
+    </>
+  );
+}
+
 function addressText(t: DeliveryTask): string {
   const a = t.address;
   return [a.recipient_name, a.phone, a.line, a.ward_name || a.ward_code].filter(Boolean).join(' · ');
@@ -33,7 +68,7 @@ export function DeliveryTracking({ bookingId }: { bookingId: string }) {
             {items.map((t) => (
               <div key={t.id} className="item-row">
                 <div>
-                  <strong>{deliveryDirection[t.direction]}</strong>
+                  <strong>{legLabel(t)}</strong>
                   <span className="cell-sub multiline">{windowText(t)}{t.shipment_code ? ` · Mã vận đơn ${t.shipment_code}` : ''}</span>
                   <span className="cell-sub multiline">{addressText(t)}</span>
                 </div>
@@ -59,7 +94,7 @@ export function DeliveryTaskCard({ task, showBooking }: { task: DeliveryTask; sh
     <div className="stack-sm" style={{ borderTop: '1px solid var(--border, #e5e5e5)', paddingTop: 12 }}>
       <div className="row between">
         <div>
-          <strong>{deliveryDirection[task.direction]}</strong>
+          <strong>{legLabel(task)}</strong>
           {showBooking && <> · <Link className="link" to={`/ops/bookings/${task.booking_id}`}>Đơn {task.booking_code}</Link> · {task.customer_name}</>}
         </div>
         <StatusBadge status={deliveryStatus[task.status]} />
@@ -191,15 +226,9 @@ function ClassifyDialog({ task, invalidate, onClose }: DialogProps) {
 }
 
 function CloseDialog({ task, invalidate, onClose }: DialogProps) {
-  const choices: FollowUp[] = task.direction === 'OUTBOUND' ? ['NEW_SHIPMENT', 'AT_STORE', 'END_BOOKING'] : ['NEW_SHIPMENT', 'AT_STORE'];
+  // A complaint shipment is not the booking's own leg: it cannot end the booking.
+  const choices: FollowUp[] = task.direction === 'OUTBOUND' && !task.complaint_id ? ['NEW_SHIPMENT', 'AT_STORE', 'END_BOOKING'] : ['NEW_SHIPMENT', 'AT_STORE'];
   const [body, setBody] = useState<CloseShipmentInput>({ follow_up: 'NEW_SHIPMENT', reason: '' });
-  const calendar = useQuery({
-    queryKey: ['store-calendar', 'day', body.date, 'COURIER'],
-    queryFn: () => storeApi.calendar(body.date as string, body.date as string, 'COURIER'),
-    enabled: body.follow_up === 'NEW_SHIPMENT' && Boolean(body.date),
-  });
-  // The calendar offers rental starts; a new shipment may go out on any open day.
-  const windows = calendar.data?.days[0]?.slots ?? [];
   const save = useAction(() => deliveryApi.close(task.id, body), { inline: true, success: 'Đã đóng vận đơn.', invalidate, onSuccess: onClose });
   const submit = (e: FormEvent) => { e.preventDefault(); save.mutate(undefined); };
   const ready = body.reason.trim() && (body.follow_up !== 'NEW_SHIPMENT' || (body.date && body.window_id));
@@ -219,21 +248,8 @@ function CloseDialog({ task, invalidate, onClose }: DialogProps) {
           </Notice>
         )}
         {body.follow_up === 'NEW_SHIPMENT' && (
-          <>
-            <Field label="Ngày giao/lấy mới" required>
-              <StoreCalendarPicker value={body.date} outbound="COURIER" onChange={(date) => setBody({ ...body, date, window_id: undefined })} />
-            </Field>
-            {body.date && (
-              <Field label="Khung giờ" required>
-                {calendar.isPending ? <Skeleton height={40} /> : (
-                  <Select value={body.window_id ?? ''} onChange={(e) => setBody({ ...body, window_id: e.target.value || undefined })}>
-                    <option value="">Chọn khung giờ</option>
-                    {windows.map((w) => <option key={w.id} value={w.id}>{w.label}</option>)}
-                  </Select>
-                )}
-              </Field>
-            )}
-          </>
+          <CourierWindowPicker date={body.date} windowId={body.window_id} dateLabel="Ngày giao/lấy mới"
+            onChange={(date, window_id) => setBody({ ...body, date, window_id })} />
         )}
         <Field label="Lý do" required hint="Lưu vào lịch sử thao tác."><Textarea value={body.reason} maxLength={500} onChange={(e) => setBody({ ...body, reason: e.target.value })} /></Field>
         <div className="action-bar"><Button type="submit" disabled={!ready} loading={save.isPending}>Xác nhận</Button></div>

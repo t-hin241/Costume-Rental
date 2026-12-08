@@ -9,13 +9,14 @@ import { formatDateTime, formatMoney } from '../../lib/format';
 import {
   assessmentStatus, assetStatus, bookingActionLabel, bookingItemState, bookingStatus, bucket, condition, feeKind, paymentMethod, paymentState,
 } from '../../lib/labels';
+import { ComplaintDialog, ComplaintList } from '../bookings/complaints';
 import { DeliveryPanel } from '../bookings/delivery';
 import { ContactNoteDialog, ContactNotes, RescheduleDialog, ReplaceAssetDialog } from '../bookings/late';
 import { ChangeDialog, ModificationCard, ModificationHistory } from '../bookings/modification';
 import { BookingLines, BookingStepper, ChargeList, FinanceSummary, HoldCountdown, PaymentRows, RefundRow, TransitionList, scheduleFacts } from '../bookings/parts';
 
 type Dialog =
-  | { kind: 'handover' | 'return' | 'inspect' | 'fee' | 'payment' | 'cancel' | 'no_show' | 'modify' | 'extend' | 'reschedule' | 'note_contact' }
+  | { kind: 'handover' | 'return' | 'inspect' | 'fee' | 'payment' | 'cancel' | 'no_show' | 'modify' | 'extend' | 'reschedule' | 'note_contact' | 'complain' }
   | { kind: 'lost' | 'replace'; item: BookingItem }
   | { kind: 'fee_decision'; fee: FeeAssessment; action: FeeAction }
   | { kind: 'refund_reject' | 'refund_payout'; refund: FinanceRefund }
@@ -27,7 +28,7 @@ const feeActionLabel: Record<FeeAction, string> = { approve: 'Duyệt', reject: 
 const feeDecision: Record<FeeAction, 'APPROVE' | 'REJECT' | 'WAIVE'> = { approve: 'APPROVE', reject: 'REJECT', waive: 'WAIVE' };
 
 const primaryActions: BookingAction[] = ['confirm', 'start_preparation', 'handover', 'record_return', 'inspect', 'record_payment', 'settle', 'complete'];
-const secondaryActions: BookingAction[] = ['note_contact', 'extend', 'modify', 'reschedule', 'propose_fee', 'no_show', 'cancel'];
+const secondaryActions: BookingAction[] = ['complain', 'note_contact', 'extend', 'modify', 'reschedule', 'propose_fee', 'no_show', 'cancel'];
 
 export default function BookingDesk() {
   const { id = '' } = useParams();
@@ -70,6 +71,7 @@ function Desk({ booking }: { booking: BookingDetail }) {
     modify: () => setDialog({ kind: 'modify' }),
     extend: () => setDialog({ kind: 'extend' }),
     note_contact: () => setDialog({ kind: 'note_contact' }),
+    complain: () => setDialog({ kind: 'complain' }),
   };
   const busy = confirm.isPending || prepare.isPending || settle.isPending || complete.isPending;
   const main = primaryActions.filter(has);
@@ -132,6 +134,7 @@ function Desk({ booking }: { booking: BookingDetail }) {
                 </div>
               ))}
             </Card>
+            {booking.complaints.length > 0 && <Card title="Khiếu nại sau khi nhận hàng"><ComplaintList complaints={booking.complaints} /></Card>}
             {(booking.contact_notes.length > 0 || has('note_contact')) && (
               <Card title="Liên hệ khách">
                 <ContactNotes notes={booking.contact_notes} />
@@ -197,6 +200,7 @@ function Desk({ booking }: { booking: BookingDetail }) {
       )}
       {dialog?.kind === 'reschedule' && <RescheduleDialog booking={booking} staff onClose={close} />}
       {dialog?.kind === 'note_contact' && <ContactNoteDialog bookingId={booking.id} onClose={close} />}
+      {dialog?.kind === 'complain' && <ComplaintDialog booking={booking} onClose={close} />}
       {dialog?.kind === 'fee_decision' && <FeeDecisionDialog booking={booking} fee={dialog.fee} action={dialog.action} onClose={close} />}
       {dialog?.kind === 'refund_reject' && <RefundRejectDialog booking={booking} refund={dialog.refund} onClose={close} />}
       {dialog?.kind === 'refund_payout' && <RefundPayoutDialog booking={booking} refund={dialog.refund} onClose={close} />}

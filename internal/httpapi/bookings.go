@@ -312,6 +312,8 @@ type bookingDetail struct {
 	Modification *modificationDTO `json:"modification"`
 	// ContactNotes are staff notes on reaching the customer; staff only.
 	ContactNotes []contactNoteDTO `json:"contact_notes"`
+	// Complaints are the delivery complaints of the booking (decision D20).
+	Complaints []complaintDTO `json:"complaints"`
 }
 
 func detailOf(d rentalsapp.Detail) bookingDetail {
@@ -339,6 +341,7 @@ func detailOf(d rentalsapp.Detail) bookingDetail {
 			return item
 		}),
 		ContactNotes: mapped(d.ContactNotes, contactNoteOf),
+		Complaints:   mapped(d.Complaints, complaintOf),
 		Transitions: mapped(d.Transitions, func(t rentalsapp.TransitionView) transitionDTO {
 			return transitionDTO{Action: t.Action, To: t.To, At: t.At, Actor: t.Actor, Note: t.Note}
 		}),

@@ -182,6 +182,11 @@ type Task struct {
 	// StatusBeforeCancel is restored when the carrier refuses a cancellation.
 	StatusBeforeCancel Status
 	CreatedAt          time.Time
+	// ComplaintRef marks a shipment made for an accepted delivery complaint
+	// (decision D20): a free replacement (OUTBOUND) or the collection of the
+	// wrong or damaged items (RETURN). It is not the booking's own leg, so it
+	// never changes when the rental starts or ends.
+	ComplaintRef string
 }
 
 // NewTaskRequest creates a task. For OUTBOUND, From is the store and To the
@@ -198,6 +203,8 @@ type NewTaskRequest struct {
 	Window       period.Range
 	Parcel       Parcel
 	CustomerFee  money.Money
+	// ComplaintRef: the shipment serves this delivery complaint; it is free.
+	ComplaintRef string
 	Now          time.Time
 }
 
@@ -213,6 +220,8 @@ func NewTask(req NewTaskRequest) (*Task, error) {
 		return nil, domainerr.Invalid("window", "required")
 	case !req.CustomerFee.Currency().Valid() || req.CustomerFee.IsNegative():
 		return nil, domainerr.Invalid("customer_fee", "must be zero or positive")
+	case req.ComplaintRef != "" && !req.CustomerFee.IsZero():
+		return nil, domainerr.Invalid("customer_fee", "a complaint shipment is free of charge")
 	case req.Parcel.PackageCount < 1 || req.Parcel.WeightGram < 1:
 		return nil, domainerr.Invalid("parcel", "weight and package count are required")
 	}
@@ -225,7 +234,7 @@ func NewTask(req NewTaskRequest) (*Task, error) {
 	t := &Task{
 		ID: req.ID, BookingRef: req.BookingRef, CustomerID: req.CustomerID, Direction: req.Direction,
 		ProviderCode: req.ProviderCode, ClientReference: string(req.ID), Window: req.Window,
-		Parcel: req.Parcel, CustomerFee: req.CustomerFee, CreatedAt: req.Now.UTC(),
+		Parcel: req.Parcel, CustomerFee: req.CustomerFee, ComplaintRef: req.ComplaintRef, CreatedAt: req.Now.UTC(),
 	}
 	if req.Direction == Outbound {
 		t.Status, t.From, t.To = StatusPendingCreation, req.Store, req.Customer
