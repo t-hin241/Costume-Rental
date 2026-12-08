@@ -1,7 +1,7 @@
 import type {
   AssessmentStatus, AssetAction, AssetStatus, AuditResult, BookingAction, BookingItemState, BookingStatus, Bucket,
-  CampaignStatus, CampaignType, CatalogStatus, ChargeKind, Condition, DeliveryDirection, DeliveryFault, DeliveryStatus, FeeKind, FollowUp, FundsRequirement, LegMode,
-  PaymentChannel, PaymentMethod, PaymentPurpose, PaymentState, PaymentStatus, RefundStatus, RetentionBlocker, Role, SupportStatus, SupportTopic, UserStatus,
+  CampaignStatus, ConflictKind, ContactOutcome, CampaignType, CatalogStatus, ChangeKind, ChargeKind, Condition, DeliveryDirection, DeliveryFault, DeliveryStatus, FeeKind, FollowUp, FundsRequirement, LegMode,
+  ModificationAction, ModificationStatus, PaymentChannel, PaymentMethod, PaymentPurpose, PaymentState, PaymentStatus, RefundStatus, RetentionBlocker, Role, SupportStatus, SupportTopic, UserStatus,
   ReportGroup, RevenueCategory, RevenueMismatch, RevenueSource, ThresholdLevel, TxnKind,
 } from './api/types';
 
@@ -292,6 +292,44 @@ export const bookingActionLabel: Record<BookingAction, string> = {
   cancel: 'Hủy đơn',
   no_show: 'Ghi nhận khách không đến',
   reschedule: 'Đổi lịch',
+  modify: 'Đổi size, bộ hoặc gói',
+  extend: 'Gia hạn thuê',
+  note_contact: 'Ghi liên hệ khách',
+};
+
+export const contactOutcome: Record<ContactOutcome, StatusLabel> = {
+  REACHED: { label: 'Đã liên hệ được', tone: 'success' },
+  UNREACHABLE: { label: 'Không liên lạc được', tone: 'warning' },
+};
+
+export const conflictKind: Record<ConflictKind, StatusLabel> = {
+  OVERDUE: { label: 'Trả trễ', tone: 'danger' },
+  LATE_DELIVERY: { label: 'Giao muộn', tone: 'warning' },
+};
+
+export const modificationStatus: Record<ModificationStatus, StatusLabel> = {
+  REQUESTED: { label: 'Chờ cửa hàng báo giá', tone: 'warning' },
+  QUOTED: { label: 'Chờ xác nhận', tone: 'info' },
+  AWAITING_PAYMENT: { label: 'Chờ thanh toán phần chênh', tone: 'warning' },
+  CONFIRMED: { label: 'Đã áp dụng', tone: 'success' },
+  REJECTED: { label: 'Không được chấp nhận', tone: 'danger' },
+  EXPIRED: { label: 'Hết hạn giữ hàng', tone: 'neutral' },
+  CANCELLED: { label: 'Đã rút lại', tone: 'neutral' },
+};
+
+export const changeKind: Record<ChangeKind, string> = {
+  SIZE_EXCHANGE: 'Đổi size',
+  BUNDLE_CHANGE: 'Đổi bộ',
+  PACKAGE_CHANGE: 'Đổi gói thuê',
+  EXTENSION: 'Gia hạn',
+};
+
+export const modificationActionLabel: Record<ModificationAction, string> = {
+  quote: 'Báo giá và giữ hàng',
+  record_payment: 'Thu phần chênh',
+  confirm: 'Xác nhận thay đổi',
+  reject: 'Từ chối',
+  cancel: 'Rút yêu cầu',
 };
 
 /** Vietnamese names for permissions, for the matrix screen. */

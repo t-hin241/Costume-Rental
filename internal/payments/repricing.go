@@ -125,6 +125,19 @@ func (l *Ledger) activeCharge(kind ChargeKind) int64 {
 	return v
 }
 
+// ModificationDue is what is still to be collected for a staged modification,
+// per bucket; zero when ref is not the staged one.
+func (l *Ledger) ModificationDue(ref string) (rent, security money.Money) {
+	rent, security = l.money(0), l.money(0)
+	if r, err := l.collectableForModification(ref, BucketRental); err == nil {
+		rent = l.money(max(r, 0))
+	}
+	if s, err := l.collectableForModification(ref, BucketSecurity); err == nil {
+		security = l.money(max(s, 0))
+	}
+	return rent, security
+}
+
 // collectableForModification caps a tagged payment portion at the staged
 // increase of its bucket minus what was already collected or is pending for
 // the same modification.

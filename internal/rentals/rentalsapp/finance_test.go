@@ -12,6 +12,7 @@ import (
 	"webee_rentor/internal/identity"
 	"webee_rentor/internal/inventory"
 	"webee_rentor/internal/inventory/inventoryapp"
+	"webee_rentor/internal/money"
 	"webee_rentor/internal/payments"
 	"webee_rentor/internal/platform/postgres/pgtest"
 	"webee_rentor/internal/rentals"
@@ -1117,12 +1118,28 @@ func TestPackageChangeNeedsTheIncreasePaidThenRepricesTheLedger(t *testing.T) {
 	if _, err := e.svc.ConfirmModification(ctx, a, m.ID); !errors.Is(err, rentals.ErrInsufficientFunds) {
 		t.Fatalf("confirming unpaid: err = %v", err)
 	}
-	if _, err := e.svc.RecordPayment(ctx, e.staff, b.ID, rentalsapp.PaymentInput{IdempotencyKey: "extra", Method: payments.MethodCash,
-		ModificationRef: m.ID, Portions: []payments.Portion{{Bucket: payments.BucketRental, Amount: pgtest.VND(80_000)}}}); err != nil {
-		t.Fatal(err)
+	payExtra := func(key string, amount int64) {
+		t.Helper()
+		if _, err := e.svc.RecordPayment(ctx, e.staff, b.ID, rentalsapp.PaymentInput{IdempotencyKey: key, Method: payments.MethodCash,
+			ModificationRef: m.ID, Portions: []payments.Portion{{Bucket: payments.BucketRental, Amount: pgtest.VND(amount)}}}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := e.svc.ConfirmModification(ctx, a, m.ID); err != nil {
-		t.Fatal(err)
+	payExtra("part", 50_000)
+	if got, _ := e.svc.Modification(ctx, a, m.ID); got.Status != rentals.ModAwaitingPayment {
+		t.Fatalf("part of the increase paid: status = %s", got.Status)
+	}
+	if _, err := e.svc.ConfirmModification(ctx, a, m.ID); !errors.Is(err, rentals.ErrInsufficientFunds) {
+		t.Fatalf("confirming part paid: err = %v", err)
+	}
+	// Covering the increase confirms the change in the same transaction
+	// (owner decision T01-T3).
+	payExtra("rest", 30_000)
+	if got, _ := e.svc.Modification(ctx, a, m.ID); got.Status != rentals.ModConfirmed {
+		t.Fatalf("increase paid: status = %s", got.Status)
+	}
+	if _, err := e.svc.ConfirmModification(ctx, a, m.ID); !errors.Is(err, rentals.ErrInvalidTransition) {
+		t.Fatalf("confirming again: err = %v", err)
 	}
 	active := e.active(b.ID)
 	if len(active) != 1 || active[0].ID != own.ID || !active[0].Block.End().After(own.Block.End()) {
@@ -1156,8 +1173,9 @@ func TestAbandonedChangeRefundsWhatWasPaidForIt(t *testing.T) {
 			b := e.place(a, e.at("2026-11-10", "morning", e.item(e.c.JacketM)))
 			e.payInFull(b)
 			m := e.requestChange(e.staff, b, e.threeDays(b))
+			// Part of the 80,000đ increase: paying all of it would confirm.
 			if _, err := e.svc.RecordPayment(ctx, e.staff, b.ID, rentalsapp.PaymentInput{IdempotencyKey: "extra", Method: payments.MethodCash,
-				ModificationRef: m.ID, Portions: []payments.Portion{{Bucket: payments.BucketRental, Amount: pgtest.VND(80_000)}}}); err != nil {
+				ModificationRef: m.ID, Portions: []payments.Portion{{Bucket: payments.BucketRental, Amount: pgtest.VND(50_000)}}}); err != nil {
 				t.Fatal(err)
 			}
 			fn(e, m)
@@ -1165,7 +1183,7 @@ func TestAbandonedChangeRefundsWhatWasPaidForIt(t *testing.T) {
 			if l.Staged != nil {
 				t.Fatal("the staged prices must be gone")
 			}
-			wantAmount(t, "refund", refundOf(t, l, payments.BucketRental).Amount, 80_000)
+			wantAmount(t, "refund", refundOf(t, l, payments.BucketRental).Amount, 50_000)
 			if slices.ContainsFunc(l.Refunds, func(r payments.Refund) bool { return r.Bucket == payments.BucketSecurity }) {
 				t.Fatal("the booking still needs its deposit")
 			}
@@ -1271,7 +1289,36 @@ type recordedNotice struct {
 type notices struct {
 	mu   sync.Mutex
 	got  []recordedNotice
+	mods []recordedModNotice
 	fail bool
+}
+
+type recordedModNotice struct {
+	code   string
+	status rentals.ModificationStatus
+	due    int64
+}
+
+func (n *notices) ModificationChanged(_ context.Context, _ identity.UserID, code string, status rentals.ModificationStatus, due money.Money, _ time.Time) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.mods = append(n.mods, recordedModNotice{code, status, due.Amount()})
+	if n.fail {
+		return errors.New("smtp down")
+	}
+	return nil
+}
+
+func (n *notices) modsOf(code string) []rentals.ModificationStatus {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var out []rentals.ModificationStatus
+	for _, r := range n.mods {
+		if r.code == code {
+			out = append(out, r.status)
+		}
+	}
+	return out
 }
 
 func (n *notices) BookingChanged(_ context.Context, _ identity.UserID, code string, action rentals.Action, _ time.Time) error {

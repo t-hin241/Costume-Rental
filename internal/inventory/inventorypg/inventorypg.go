@@ -130,7 +130,7 @@ func collectAssets(rows pgx.Rows) ([]inventory.Asset, error) {
 
 const allocationColumns = `id, booking_id, line_id, component_key, asset_id, variant_id, blocked_from, blocked_until,
 	status, created_at, handed_over_at, returned_at, released_at, release_reason, closed_at,
-	coalesce(modification_id, ''), coalesce(extends_allocation_id, '')`
+	coalesce(modification_id, ''), coalesce(extends_allocation_id, ''), needed_until`
 
 // ActiveAllocationsOn returns the ACTIVE allocations of the assets, which
 // is everything that can block them (released and closed ones never do).
@@ -154,11 +154,13 @@ func AllocationsOfBooking(ctx context.Context, q postgres.Querier, bookingID str
 	return collectAllocations(rows)
 }
 
-// InUseEndedBefore returns handed-over, not yet returned allocations whose
-// block ended before now: late returns that keep blocking their asset.
-func InUseEndedBefore(ctx context.Context, q postgres.Querier, now time.Time, limit int) ([]inventory.Allocation, error) {
+// InUseAtRisk returns handed-over, not yet returned allocations that may
+// keep their asset from the next booking: the block ended before now (late
+// return), or a late delivery needs more time than the block (NeededUntil).
+func InUseAtRisk(ctx context.Context, q postgres.Querier, now time.Time, limit int) ([]inventory.Allocation, error) {
 	rows, err := q.Query(ctx, `SELECT `+allocationColumns+` FROM allocations
-		WHERE status = 'ACTIVE' AND handed_over_at IS NOT NULL AND returned_at IS NULL AND blocked_until <= $1
+		WHERE status = 'ACTIVE' AND handed_over_at IS NOT NULL AND returned_at IS NULL
+			AND (blocked_until <= $1 OR needed_until IS NOT NULL)
 		ORDER BY blocked_until, id LIMIT $2`, now.UTC(), limit)
 	if err != nil {
 		return nil, fmt.Errorf("read overdue allocations: %w", err)
@@ -172,7 +174,7 @@ func collectAllocations(rows pgx.Rows) ([]inventory.Allocation, error) {
 		var from, until time.Time
 		if err := r.Scan(&a.ID, &a.BookingRef, &a.LineRef, &a.ComponentKey, &a.AssetID, &a.VariantID, &from, &until,
 			&a.Status, &a.CreatedAt, &a.HandedOverAt, &a.ReturnedAt, &a.ReleasedAt, &a.ReleaseReason, &a.ClosedAt,
-			&a.ModificationRef, &a.ExtendsAllocation); err != nil {
+			&a.ModificationRef, &a.ExtendsAllocation, &a.NeededUntil); err != nil {
 			return a, err
 		}
 		block, err := period.New(from, until)
@@ -182,6 +184,7 @@ func collectAllocations(rows pgx.Rows) ([]inventory.Allocation, error) {
 		a.Block, a.CreatedAt = block, a.CreatedAt.UTC()
 		a.HandedOverAt, a.ReturnedAt = postgres.UTCPtr(a.HandedOverAt), postgres.UTCPtr(a.ReturnedAt)
 		a.ReleasedAt, a.ClosedAt = postgres.UTCPtr(a.ReleasedAt), postgres.UTCPtr(a.ClosedAt)
+		a.NeededUntil = postgres.UTCPtr(a.NeededUntil)
 		return a, nil
 	})
 	if err != nil {
@@ -208,14 +211,16 @@ func InsertAllocations(ctx context.Context, q postgres.Querier, allocs []invento
 }
 
 // UpdateAllocation persists the mutable fields of an allocation: block,
-// status, handover/return/release/close stamps and the tentative marker.
+// status, handover/return/release/close stamps, the tentative marker and the
+// time a late delivery still needs.
 func UpdateAllocation(ctx context.Context, q postgres.Querier, a inventory.Allocation) error {
 	tag, err := q.Exec(ctx, `
 		UPDATE allocations SET blocked_from = $2, blocked_until = $3, status = $4, handed_over_at = $5,
-			returned_at = $6, released_at = $7, release_reason = $8, closed_at = $9, modification_id = nullif($10, '')
+			returned_at = $6, released_at = $7, release_reason = $8, closed_at = $9, modification_id = nullif($10, ''),
+			needed_until = $11
 		WHERE id = $1`,
 		a.ID, a.Block.Start(), a.Block.End(), a.Status, a.HandedOverAt, a.ReturnedAt, a.ReleasedAt,
-		a.ReleaseReason, a.ClosedAt, a.ModificationRef)
+		a.ReleaseReason, a.ClosedAt, a.ModificationRef, a.NeededUntil)
 	if err := allocationWriteError(err, a); err != nil {
 		return err
 	}

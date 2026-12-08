@@ -205,25 +205,28 @@ func (s *Service) audit(ctx context.Context, q postgres.Querier, a inventory.Ass
 	})
 }
 
-// Conflict is a late return and the upcoming allocations of the same asset
-// it endangers. Staff resolve it (equivalent asset, reschedule, contact the
-// customer, cancel per policy); the system never double-allocates.
+// Conflict is a late return, or a late delivery that needs the asset longer
+// (Delayed), and the upcoming allocations of the same asset it endangers.
+// Staff resolve it (equivalent asset, reschedule, contact the customer,
+// cancel per policy); the system never double-allocates.
 type Conflict struct {
 	Overdue    inventory.Allocation
 	Endangered []inventory.Allocation
+	Delayed    bool
 }
 
 // maxOverdueScan bounds one conflict scan.
 const maxOverdueScan = 200
 
 // OverdueConflicts lists late returns whose asset is needed by another
-// booking whose block starts within horizon.
+// booking whose block starts within horizon, and late deliveries whose extra
+// time another booking holds (decision D42).
 func (s *Service) OverdueConflicts(ctx context.Context, p identity.Principal, horizon time.Duration) ([]Conflict, error) {
 	if !p.Can(identity.PermInventoryRead) && !p.Can(identity.PermBookingReadAll) {
 		return nil, p.Require(identity.PermInventoryRead)
 	}
 	now := s.now().UTC()
-	overdue, err := inventorypg.InUseEndedBefore(ctx, s.pool, now, maxOverdueScan)
+	overdue, err := inventorypg.InUseAtRisk(ctx, s.pool, now, maxOverdueScan)
 	if err != nil {
 		return nil, err
 	}
@@ -233,8 +236,8 @@ func (s *Service) OverdueConflicts(ctx context.Context, p identity.Principal, ho
 		if err != nil {
 			return nil, err
 		}
-		if c := inventory.OverdueConflicts(o, others, now, horizon); len(c) > 0 {
-			out = append(out, Conflict{Overdue: o, Endangered: c})
+		if c, delayed := inventory.Endangered(o, others, now, horizon); len(c) > 0 {
+			out = append(out, Conflict{Overdue: o, Endangered: c, Delayed: delayed})
 		}
 	}
 	return out, nil

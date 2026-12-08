@@ -66,6 +66,33 @@ func LoadModification(ctx context.Context, q postgres.Querier, id rentals.Modifi
 	return m, Version(v), nil
 }
 
+// ModificationsOfBooking reads a page of a booking's change requests, newest
+// first, and how many there are in all.
+func ModificationsOfBooking(ctx context.Context, q postgres.Querier, id rentals.BookingID, page, size int) ([]*rentals.Modification, int, error) {
+	var total int
+	if err := q.QueryRow(ctx, `SELECT count(*) FROM booking_modifications WHERE booking_id = $1`, id).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count modifications of booking %s: %w", id, err)
+	}
+	rows, err := q.Query(ctx, `SELECT document FROM booking_modifications WHERE booking_id = $1
+		ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`, id, size, (page-1)*size)
+	if err != nil {
+		return nil, 0, fmt.Errorf("modifications of booking %s: %w", id, err)
+	}
+	docs, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	if err != nil {
+		return nil, 0, fmt.Errorf("modifications of booking %s: %w", id, err)
+	}
+	out := make([]*rentals.Modification, len(docs))
+	for i, doc := range docs {
+		m := &rentals.Modification{}
+		if err := json.Unmarshal(doc, m); err != nil {
+			return nil, 0, fmt.Errorf("decode modification of booking %s: %w", id, err)
+		}
+		out[i] = m
+	}
+	return out, total, nil
+}
+
 // ExpiredModificationHolds lists quoted modifications whose hold ended at or
 // before now, with their booking.
 func ExpiredModificationHolds(ctx context.Context, q postgres.Querier, now time.Time, limit int) ([]rentals.ModificationID, error) {

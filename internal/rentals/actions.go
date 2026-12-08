@@ -27,6 +27,12 @@ const (
 	DoCancel           BookingAction = "cancel"
 	DoNoShow           BookingAction = "no_show"
 	DoReschedule       BookingAction = "reschedule"
+	// DoModify: ask to change size, bundle or package before handover.
+	DoModify BookingAction = "modify"
+	// DoExtend: ask to extend a rented booking (a longer package).
+	DoExtend BookingAction = "extend"
+	// DoNoteContact: record reaching, or trying to reach, the customer.
+	DoNoteContact BookingAction = "note_contact"
 )
 
 // ActionFacts are the money and fee facts the actions depend on.
@@ -75,11 +81,37 @@ func (b *Booking) Actions(p identity.Principal, f ActionFacts, now time.Time) []
 		add(DoCancel, now.Before(noShowAt))
 		add(DoNoShow, scope == identity.ScopeAny && !now.Before(noShowAt))
 	}
-	if scope, err := Authorize(p, ActionReschedule, b); err == nil && free && holdLive &&
-		(b.Status == StatusPendingConfirmation || b.Status == StatusConfirmed) {
-		add(DoReschedule, scope == identity.ScopeAny || now.Before(b.Schedule.PickupAt.Add(-b.Policy.CustomerRescheduleCutoff)))
+	if scope, err := Authorize(p, ActionReschedule, b); err == nil && free && holdLive {
+		switch b.Status {
+		case StatusPendingConfirmation, StatusConfirmed:
+			add(DoReschedule, scope == identity.ScopeAny || now.Before(b.Schedule.PickupAt.Add(-b.Policy.CustomerRescheduleCutoff)))
+		case StatusPreparing:
+			add(DoReschedule, scope == identity.ScopeAny)
+		}
 	}
+	if scope, err := Authorize(p, ActionModify, b); err == nil && free && b.modifiable(scope, now) == nil {
+		add(DoModify, b.Status != StatusRented)
+		add(DoExtend, b.Status == StatusRented)
+	}
+	add(DoNoteContact, b.contactable() && p.Can(identity.PermBookingReadAll) && can(ActionNoteContact))
 	return out
+}
+
+// ItemAction names what a user can do with one allocated unit.
+type ItemAction string
+
+// ItemDoReplace: swap the allocated asset for another free one of the same
+// variant (ReplaceAsset).
+const ItemDoReplace ItemAction = "replace_asset"
+
+// ItemActions lists what p may do now with a unit allocated to the booking
+// and not handed over yet.
+func (b *Booking) ItemActions(p identity.Principal) []ItemAction {
+	before := slices.Contains([]Status{StatusPendingConfirmation, StatusConfirmed, StatusPreparing}, b.Status)
+	if _, err := Authorize(p, ActionReplaceAsset, b); err != nil || !before || b.OpenModification != "" {
+		return nil
+	}
+	return []ItemAction{ItemDoReplace}
 }
 
 func reportable(i RentedItem) bool {

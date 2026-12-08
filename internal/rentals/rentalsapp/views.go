@@ -58,6 +58,16 @@ type ItemView struct {
 	ReturnedAt  *time.Time
 	Conditions  []rentals.Condition
 	Notes       string
+	// AllocationID and Actions are set for a unit allocated but not handed
+	// over: staff may swap its asset (ReplaceAsset).
+	AllocationID inventory.AllocationID
+	Actions      []rentals.ItemAction
+}
+
+// ContactNoteView is a contact note with who wrote it.
+type ContactNoteView struct {
+	rentals.ContactNote
+	ActorName string
 }
 
 // FeeView is a fee with the asset it concerns and what the reader may do.
@@ -89,14 +99,22 @@ type TransitionView struct {
 type Detail struct {
 	Summary
 	// Ledger is nil for a reader with no access to its money.
-	Ledger        *payments.Ledger
-	Variants      map[catalog.VariantID]catalogpg.VariantInfo
-	LineImages    map[rentals.LineID]*catalog.Image
+	Ledger     *payments.Ledger
+	Variants   map[catalog.VariantID]catalogpg.VariantInfo
+	LineImages map[rentals.LineID]*catalog.Image
+	// OfferingSlugs maps each line's offering to its catalog slug, where a
+	// change finds the sizes and options it may pick.
+	OfferingSlugs map[string]string
 	Items         []ItemView
 	Fees          []FeeView
 	RefundActions map[payments.RefundID][]RefundAction
 	Transitions   []TransitionView
 	Actions       []rentals.BookingAction
+	// Modification is the change request waiting for a decision, if any.
+	Modification *ModificationView
+	// ContactNotes are staff notes on reaching the customer, newest first;
+	// empty for a reader who does not read every booking.
+	ContactNotes []ContactNoteView
 }
 
 func (s *Service) contacts(ctx context.Context, q postgres.Querier, bs []*rentals.Booking) (map[identity.UserID]identity.Contact, error) {
@@ -282,8 +300,13 @@ func (s *Service) View(ctx context.Context, p identity.Principal, id rentals.Boo
 	if err := s.fillLines(ctx, &d); err != nil {
 		return Detail{}, err
 	}
-	if err := s.fillItems(ctx, &d); err != nil {
+	if err := s.fillItems(ctx, &d, p); err != nil {
 		return Detail{}, err
+	}
+	if p.Can(identity.PermBookingReadAll) {
+		if d.ContactNotes, err = s.contactNotes(ctx, id); err != nil {
+			return Detail{}, err
+		}
 	}
 	fees, err := rentalspg.AssessmentsOfBooking(ctx, s.pool, id)
 	if err != nil {
@@ -297,6 +320,9 @@ func (s *Service) View(ctx context.Context, p identity.Principal, id rentals.Boo
 	}
 	d.RefundActions = refundActions(l, p)
 	d.Actions = b.Actions(p, factsOf(l, fees), s.now().UTC())
+	if d.Modification, err = s.openModification(ctx, s.pool, p, scope, b); err != nil {
+		return Detail{}, err
+	}
 	return d, nil
 }
 
@@ -349,6 +375,9 @@ func (s *Service) fillLines(ctx context.Context, d *Detail) error {
 	if err != nil {
 		return err
 	}
+	if d.OfferingSlugs, err = catalogpg.OfferingSlugs(ctx, s.pool, offerings); err != nil {
+		return err
+	}
 	for _, l := range d.Booking.Lines {
 		if img, ok := images[l.OfferingID]; ok {
 			d.LineImages[l.ID] = &img
@@ -357,7 +386,56 @@ func (s *Service) fillLines(ctx context.Context, d *Detail) error {
 	return nil
 }
 
-func (s *Service) fillItems(ctx context.Context, d *Detail) error {
+func (s *Service) contactNotes(ctx context.Context, id rentals.BookingID) ([]ContactNoteView, error) {
+	notes, err := rentalspg.ContactNotesOf(ctx, s.pool, id, MaxContactNotes)
+	if err != nil {
+		return nil, err
+	}
+	return s.nameContactNotes(ctx, notes)
+}
+
+func (s *Service) nameContactNotes(ctx context.Context, notes []rentals.ContactNote) ([]ContactNoteView, error) {
+	ids := make([]identity.UserID, len(notes))
+	for i, n := range notes {
+		ids[i] = identity.UserID(n.Actor.ID)
+	}
+	people, err := identitypg.Contacts(ctx, s.pool, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ContactNoteView, len(notes))
+	for i, n := range notes {
+		out[i] = ContactNoteView{ContactNote: n, ActorName: people[identity.UserID(n.Actor.ID)].Label()}
+	}
+	return out, nil
+}
+
+// LatestContactNotes returns the newest contact note of each booking, for a
+// caller that reads every booking.
+func (s *Service) LatestContactNotes(ctx context.Context, p identity.Principal, ids []rentals.BookingID) (map[rentals.BookingID]ContactNoteView, error) {
+	if err := p.Require(identity.PermBookingReadAll); err != nil {
+		return nil, err
+	}
+	latest, err := rentalspg.LatestContactNotes(ctx, s.pool, ids)
+	if err != nil {
+		return nil, err
+	}
+	notes := make([]rentals.ContactNote, 0, len(latest))
+	for _, n := range latest {
+		notes = append(notes, n)
+	}
+	named, err := s.nameContactNotes(ctx, notes)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[rentals.BookingID]ContactNoteView, len(named))
+	for _, n := range named {
+		out[n.BookingID] = n
+	}
+	return out, nil
+}
+
+func (s *Service) fillItems(ctx context.Context, d *Detail, p identity.Principal) error {
 	b := d.Booking
 	allocs, err := inventorypg.AllocationsOfBooking(ctx, s.pool, string(b.ID), true)
 	if err != nil {
@@ -389,6 +467,7 @@ func (s *Service) fillItems(ctx context.Context, d *Detail) error {
 	if len(b.Items) > 0 {
 		return nil
 	}
+	actions := b.ItemActions(p)
 	for _, al := range allocs {
 		a := assets[al.AssetID]
 		info, ok := d.Variants[al.VariantID]
@@ -397,6 +476,7 @@ func (s *Service) fillItems(ctx context.Context, d *Detail) error {
 		}
 		d.Items = append(d.Items, ItemView{
 			AssetID: al.AssetID, AssetCode: a.Code, AssetStatus: a.Status, LineID: rentals.LineID(al.LineRef), Variant: info, State: ItemAllocated,
+			AllocationID: al.ID, Actions: actions,
 		})
 	}
 	return nil

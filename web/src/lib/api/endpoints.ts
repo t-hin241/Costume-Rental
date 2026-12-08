@@ -1,9 +1,9 @@
 import { api } from './client';
 import type {
-  AdminBundle, AdminItem, AdminUser, Asset, AssetAction, AssetHistoryEntry, AssetStatus, AuditEvent, Availability, BookingDetail,
+  AdminBundle, AdminItem, AdminUser, Asset, AssetAction, AssetHistoryEntry, AssetStatus, AuditEvent, Availability, BookingDetail, ContactNote, ContactOutcome,
   BookingInput, BookingStatus, BookingSummary, Bucket, Campaign, CancellationPreview, Category, Condition, Dashboard, DeliveryFault, DeliveryStatus,
   DeliveryTask, FeeAssessment, FeeKind, FollowUp, LegMode,
-  FulfillmentOptions, LoginResult, MFAEnrollment, Money, OfferingDetail, OfferingKind, OfferingPage, OpsAlerts, OpsOverview, Page,
+  FulfillmentOptions, LoginResult, MFAEnrollment, Modification, ModificationInput, Money, OfferingDetail, OfferingKind, OfferingPage, OpsAlerts, OpsOverview, Page,
   PaymentChannel, PaymentMethod, PaymentPurpose, PaymentSession, PermissionMatrix, PolicyDocument, Profile, ProfileReview, PublicPolicy, Quote, RentalPackage, Role, ScheduleEvent, Session, StoreCalendar,
   StoreInfo, SupportRequest, SupportTopic, User,
   CashFlow, ManualRevenueInput, Reconciliation, ReconciliationReport, ReportGroup, RevenueEntry, RevenueQuery, RevenueReportRow, RevenueYear,
@@ -108,6 +108,8 @@ export interface PaymentInput {
   idempotency_key: string;
   method: PaymentMethod;
   portions: { bucket: Bucket; amount: Money }[];
+  /** Pays the increase of a quoted change; covering it confirms the change. */
+  modification_ref?: string;
 }
 
 export interface RefundPayoutInput {
@@ -130,8 +132,13 @@ export const bookingApi = {
     api<CancellationPreview>(`${booking(id)}/cancellation-preview`, { query: { reason } }),
   cancel: (id: string, reason: 'CUSTOMER_REQUEST' | 'NO_SHOW' | 'STAFF_DECISION', note: string) =>
     api<BookingDetail>(`${booking(id)}/cancel`, { method: 'POST', body: { reason, note } }),
-  reschedule: (id: string, pickup_date: string, slot_id: string) =>
-    api<BookingDetail>(`${booking(id)}/reschedule`, { method: 'POST', body: { pickup_date, slot_id } }),
+  /** `reason` is required when staff move the booking. */
+  reschedule: (id: string, pickup_date: string, slot_id: string, reason?: string) =>
+    api<BookingDetail>(`${booking(id)}/reschedule`, { method: 'POST', body: { pickup_date, slot_id, ...(reason ? { reason } : {}) } }),
+  replaceAsset: (id: string, allocationId: string, reason: string) =>
+    api<BookingDetail>(`${booking(id)}/allocations/${encodeURIComponent(allocationId)}/replace`, { method: 'POST', body: { reason } }),
+  noteContact: (id: string, outcome: ContactOutcome, note: string) =>
+    api<ContactNote>(`${booking(id)}/contact-notes`, { method: 'POST', body: { outcome, note } }),
   confirm: (id: string) => api<BookingDetail>(`${booking(id)}/confirm`, { method: 'POST' }),
   startPreparation: (id: string) => api<BookingDetail>(`${booking(id)}/start-preparation`, { method: 'POST' }),
   handover: (id: string, body: HandoverInput) => api<BookingDetail>(`${booking(id)}/handover`, { method: 'POST', body }),
@@ -152,6 +159,18 @@ export const bookingApi = {
     api<BookingDetail>(`${booking(id)}/refunds/${encodeURIComponent(refundId)}/payout`, { method: 'POST', body }),
   settle: (id: string) => api<BookingDetail>(`${booking(id)}/settle`, { method: 'POST' }),
   complete: (id: string) => api<BookingDetail>(`${booking(id)}/complete`, { method: 'POST' }),
+};
+
+const modification = (id: string) => `/modifications/${encodeURIComponent(id)}`;
+
+export const modificationApi = {
+  request: (bookingId: string, body: ModificationInput) => api<Modification>(`${booking(bookingId)}/modifications`, { method: 'POST', body }),
+  history: (bookingId: string, query: { page: number; page_size: number }) =>
+    api<Page<Modification>>(`${booking(bookingId)}/modifications`, { query: { ...query } }),
+  quote: (id: string) => api<Modification>(`${modification(id)}/quote`, { method: 'POST' }),
+  confirm: (id: string) => api<Modification>(`${modification(id)}/confirm`, { method: 'POST' }),
+  reject: (id: string, note: string) => api<Modification>(`${modification(id)}/reject`, { method: 'POST', body: { note } }),
+  cancel: (id: string, note: string) => api<Modification>(`${modification(id)}/cancel`, { method: 'POST', body: { note } }),
 };
 
 export const paymentApi = {

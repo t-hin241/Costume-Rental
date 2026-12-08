@@ -196,7 +196,23 @@ func (s *Service) RecordPayment(ctx context.Context, p identity.Principal, id re
 	portions := slices.Clone(in.Portions)
 	slices.SortFunc(portions, func(a, b payments.Portion) int { return strings.Compare(string(a.Bucket), string(b.Bucket)) })
 	var out payments.Payment
+	var mod *rentals.Modification
+	var booking *rentals.Booking
+	confirmed := false
 	_, err := s.withLedger(ctx, id, func(tx pgx.Tx, b *rentals.Booking, l *payments.Ledger, now time.Time) ([]rentals.Transition, error) {
+		mod, booking, confirmed = nil, b, false
+		var mv rentalspg.Version
+		if in.ModificationRef != "" {
+			// Taken while holding the booking, like every modification lock.
+			m, v, err := rentalspg.LoadModification(ctx, tx, in.ModificationRef, true)
+			if errors.Is(err, postgres.ErrNotFound) || (err == nil && m.BookingID != id) {
+				return nil, domainerr.Invalid("modification_ref", "not a change of this booking")
+			}
+			if err != nil {
+				return nil, err
+			}
+			mod, mv = m, v
+		}
 		pay, created, err := l.RecordCounterPayment(payments.NewPaymentRequest{
 			ID: payments.PaymentID(s.newID()), IdempotencyKey: string(id) + ":" + in.IdempotencyKey,
 			Method: in.Method, Portions: portions, ModificationRef: string(in.ModificationRef), Actor: p.Actor(), Now: now,
@@ -211,12 +227,40 @@ func (s *Service) RecordPayment(ctx context.Context, p identity.Principal, id re
 		if err := s.auditMoney(ctx, tx, "payment.recorded", "payment", string(pay.ID), l.BookingRef, string(pay.Method), pay.Amount, p.Actor(), now); err != nil {
 			return nil, err
 		}
-		return autoConfirm(b, l, now)
+		ts, err := s.confirmPaidModification(ctx, tx, b, mod, mv, l, p.Actor(), now)
+		if err != nil {
+			return nil, err
+		}
+		confirmed = len(ts) > 0
+		more, err := autoConfirm(b, l, now)
+		return append(ts, more...), err
 	})
 	if err != nil {
 		return payments.Payment{}, err
 	}
+	if confirmed {
+		s.tellModification(ctx, booking, mod)
+	}
 	return out, nil
+}
+
+// confirmPaidModification confirms a quoted change once a payment covers its
+// increase, in the payment's transaction (owner decision T01-T3), so the hold
+// cannot run out between paying and confirming. A change whose hold already
+// ran out keeps the payment; the expiry job ends it and refunds the money.
+func (s *Service) confirmPaidModification(ctx context.Context, tx pgx.Tx, b *rentals.Booking, m *rentals.Modification, v rentalspg.Version, l *payments.Ledger, actor identity.Actor, now time.Time) ([]rentals.Transition, error) {
+	if m == nil || m.Status != rentals.ModAwaitingPayment || !m.HoldLive(now) ||
+		l.PaidForModification(string(m.ID)).Amount() < m.RequiredPayment.Amount() {
+		return nil, nil
+	}
+	t, err := s.confirmIn(ctx, tx, b, m, l, actor, now)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := rentalspg.SaveModification(ctx, tx, m, v, now); err != nil {
+		return nil, err
+	}
+	return []rentals.Transition{t}, nil
 }
 
 // autoConfirm confirms a pending booking the policy lets the system confirm.

@@ -74,7 +74,7 @@ func registeredRoutes(t *testing.T) []string {
 
 // sweepTarget is the state the sweep runs on.
 type sweepTarget struct {
-	booking, refundlessBooking, feeBooking, fee, asset, stranger, support string
+	booking, refundlessBooking, feeBooking, fee, asset, stranger, support, modification string
 }
 
 func routes(s *shop, x sweepTarget) map[string]access {
@@ -94,26 +94,29 @@ func routes(s *shop, x sweepTarget) map[string]access {
 	promotion := `{"code":"X","name":"X","type":"COUPON","status":"ACTIVE","value_type":"PERCENT","percent":10,"amount":null,"valid_from":"2026-11-01","valid_until":"2026-11-30","combinable":false,"usage_limit":1}`
 	user := "/api/v1/admin/users/" + x.stranger
 	task := "/api/v1/delivery/tasks/no-such-task"
+	change := "/api/v1/modifications/" + x.modification // withdrawn with its cancelled booking
 	reason := `{"reason":"thử"}`
 	return map[string]access{
-		"GET /api/v1/auth/me":                            {allow: everyPerson},
-		"POST /api/v1/auth/password":                     {allow: everyPerson, denyOnly: true, body: `{}`},
-		"POST /api/v1/auth/mfa/setup":                    {allow: everyPerson, denyOnly: true},
-		"POST /api/v1/auth/mfa/setup/confirm":            {allow: everyPerson, denyOnly: true, body: `{}`},
-		"POST /api/v1/auth/mfa/disable":                  {allow: everyPerson, denyOnly: true, body: `{}`},
-		"GET /api/v1/me/bookings":                        {allow: everyPerson},
-		"GET /api/v1/me/profile":                         {allow: everyPerson},
-		"PUT /api/v1/me/profile":                         {allow: everyPerson, denyOnly: true, body: `{}`},
-		"GET /api/v1/me/support-requests":                {allow: everyPerson},
-		"POST /api/v1/me/support-requests":               {allow: everyPerson, denyOnly: true, body: `{}`},
-		"POST /api/v1/bookings":                          {allow: everyPerson, denyOnly: true, body: `{}`},
-		"GET /api/v1/bookings":                           {allow: office},
-		"GET /api/v1/bookings/{id}":                      {allow: []string{owner, desk, finance, admin}, path: id},
-		"GET /api/v1/bookings/{id}/cancellation-preview": {allow: buyers, path: id + "/cancellation-preview"},
-		"POST /api/v1/bookings/{id}/cancel":              {allow: buyers, path: id + "/cancel", body: `{"reason":"CUSTOMER_REQUEST","note":"x"}`},
-		"POST /api/v1/bookings/{id}/reschedule":          {allow: buyers, path: id + "/reschedule", body: `{"pickup_date":"2026-11-24","slot_id":"morning"}`},
-		"POST /api/v1/bookings/{id}/confirm":             {allow: front, path: id + "/confirm"},
-		"POST /api/v1/bookings/{id}/start-preparation":   {allow: front, path: id + "/start-preparation"},
+		"GET /api/v1/auth/me":                                         {allow: everyPerson},
+		"POST /api/v1/auth/password":                                  {allow: everyPerson, denyOnly: true, body: `{}`},
+		"POST /api/v1/auth/mfa/setup":                                 {allow: everyPerson, denyOnly: true},
+		"POST /api/v1/auth/mfa/setup/confirm":                         {allow: everyPerson, denyOnly: true, body: `{}`},
+		"POST /api/v1/auth/mfa/disable":                               {allow: everyPerson, denyOnly: true, body: `{}`},
+		"GET /api/v1/me/bookings":                                     {allow: everyPerson},
+		"GET /api/v1/me/profile":                                      {allow: everyPerson},
+		"PUT /api/v1/me/profile":                                      {allow: everyPerson, denyOnly: true, body: `{}`},
+		"GET /api/v1/me/support-requests":                             {allow: everyPerson},
+		"POST /api/v1/me/support-requests":                            {allow: everyPerson, denyOnly: true, body: `{}`},
+		"POST /api/v1/bookings":                                       {allow: everyPerson, denyOnly: true, body: `{}`},
+		"GET /api/v1/bookings":                                        {allow: office},
+		"GET /api/v1/bookings/{id}":                                   {allow: []string{owner, desk, finance, admin}, path: id},
+		"GET /api/v1/bookings/{id}/cancellation-preview":              {allow: buyers, path: id + "/cancellation-preview"},
+		"POST /api/v1/bookings/{id}/cancel":                           {allow: buyers, path: id + "/cancel", body: `{"reason":"CUSTOMER_REQUEST","note":"x"}`},
+		"POST /api/v1/bookings/{id}/reschedule":                       {allow: buyers, path: id + "/reschedule", body: `{"pickup_date":"2026-11-24","slot_id":"morning","reason":"thử"}`},
+		"POST /api/v1/bookings/{id}/allocations/{allocation}/replace": {allow: front, path: id + "/allocations/no-such-allocation/replace", body: reason},
+		"POST /api/v1/bookings/{id}/contact-notes":                    {allow: front, path: id + "/contact-notes", body: `{"outcome":"REACHED","note":"thử"}`},
+		"POST /api/v1/bookings/{id}/confirm":                          {allow: front, path: id + "/confirm"},
+		"POST /api/v1/bookings/{id}/start-preparation":                {allow: front, path: id + "/start-preparation"},
 		"POST /api/v1/bookings/{id}/handover": {allow: front, path: id + "/handover",
 			body: fmt.Sprintf(`{"checklist_completed":true,"delivered":[{"asset_id":%q,"preexisting_issues":""}]}`, x.asset)},
 		"POST /api/v1/bookings/{id}/returns":        {allow: front, path: id + "/returns", body: fmt.Sprintf(`{"asset_ids":[%q]}`, x.asset)},
@@ -125,7 +128,14 @@ func routes(s *shop, x sweepTarget) map[string]access {
 			body: fmt.Sprintf(`{"asset_id":%q,"kind":"CLEANING","amount":%s,"basis":"x","evidence":["a"],"confirmed_new_damage":false}`, x.asset, money)},
 		"POST /api/v1/bookings/{id}/fees/{fee}/decision": {allow: approvers, path: "/api/v1/bookings/" + x.feeBooking + "/fees/" + x.fee + "/decision",
 			body: `{"decision":"APPROVE","note":""}`},
-		"POST /api/v1/bookings/{id}/payments":                 {allow: office, path: id + "/payments", body: pay("sweep", "CASH", map[string]int64{"RESERVATION": 15_000})},
+		"POST /api/v1/bookings/{id}/payments": {allow: office, path: id + "/payments", body: pay("sweep", "CASH", map[string]int64{"RESERVATION": 15_000})},
+		"POST /api/v1/bookings/{id}/modifications": {allow: buyers, path: id + "/modifications",
+			body: fmt.Sprintf(`{"changes":[{"line_id":"L1","kind":"ITEM","offering_id":%q,"variant_id":%q}],"reason":"x","quote":true}`, s.c.Jacket.ID, s.c.JacketL)},
+		"GET /api/v1/bookings/{id}/modifications":             {allow: []string{owner, desk, finance, admin}, path: id + "/modifications"},
+		"POST /api/v1/modifications/{id}/quote":               {allow: buyers, path: change + "/quote"},
+		"POST /api/v1/modifications/{id}/confirm":             {allow: buyers, path: change + "/confirm"},
+		"POST /api/v1/modifications/{id}/reject":              {allow: front, path: change + "/reject", body: `{"note":"x"}`},
+		"POST /api/v1/modifications/{id}/cancel":              {allow: buyers, path: change + "/cancel", body: `{"note":""}`},
 		"POST /api/v1/bookings/{id}/refunds/{refund}/approve": {allow: approvers, path: id + "/refunds/no-such-refund/approve"},
 		"POST /api/v1/bookings/{id}/refunds/{refund}/reject":  {allow: approvers, path: id + "/refunds/no-such-refund/reject", body: `{"note":"x"}`},
 		"POST /api/v1/bookings/{id}/refunds/{refund}/payout":  {allow: office, path: id + "/refunds/no-such-refund/payout", body: counterPayout},
@@ -207,8 +217,8 @@ func routes(s *shop, x sweepTarget) map[string]access {
 // ledgerFacts is everything the sweep must leave as it found it.
 func (a *api) ledgerFacts() string {
 	a.t.Helper()
-	facts := make([]string, 0, 12)
-	for _, table := range []string{"bookings", "booking_transitions", "payments", "refunds", "ledger_charges", "fee_assessments",
+	facts := make([]string, 0, 15)
+	for _, table := range []string{"bookings", "booking_transitions", "booking_modifications", "booking_contact_notes", "payments", "refunds", "ledger_charges", "fee_assessments",
 		"allocations", "assets", "asset_status_changes", "user_roles", "promotion_campaigns", "catalog_items"} {
 		facts = append(facts, fmt.Sprintf("%s=%d", table, a.count(`SELECT count(*) FROM `+table)))
 	}
@@ -245,13 +255,16 @@ func TestEveryEndpointAnswersOnlyTheRightPeople(t *testing.T) {
 	// The cancelled booking every other booking route runs on.
 	asset := string(s.f.Assets(s.c.JacketM, 1)[0])
 	target := decode[detailBody](t, s.send(s.customer, "POST", "/bookings", s.order(s.c.JacketM, "2026-11-17", "sweep", ""), http.StatusCreated))
+	change := decode[modificationBody](t, s.send(s.customer, "POST", "/bookings/"+target.ID+"/modifications",
+		fmt.Sprintf(`{"changes":[{"line_id":"L1","kind":"ITEM","offering_id":%q,"variant_id":%q}],"reason":"size"}`, s.c.Jacket.ID, s.c.JacketL), http.StatusCreated))
 	s.act(s.customer, "/bookings/"+target.ID+"/cancel", `{"reason":"CUSTOMER_REQUEST","note":""}`)
 
 	ticket := decode[struct {
 		ID string `json:"id"`
 	}](t, s.send(s.customer, "POST", "/me/support-requests", `{"topic":"OTHER","subject":"Hỏi","booking_code":"","message":"Hỏi"}`, http.StatusCreated))
 
-	table := routes(s, sweepTarget{booking: target.ID, feeBooking: strings.TrimPrefix(feePath, "/bookings/"), fee: fee.ID, asset: asset, stranger: string(strangerID), support: ticket.ID})
+	table := routes(s, sweepTarget{booking: target.ID, feeBooking: strings.TrimPrefix(feePath, "/bookings/"), fee: fee.ID, asset: asset, stranger: string(strangerID),
+		support: ticket.ID, modification: change.ID})
 
 	var missing []string
 	for _, r := range registeredRoutes(t) {

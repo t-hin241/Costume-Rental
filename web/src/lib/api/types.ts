@@ -365,7 +365,13 @@ export type BookingAction =
   | 'complete'
   | 'cancel'
   | 'no_show'
-  | 'reschedule';
+  | 'reschedule'
+  /** Ask to change size, bundle or package before handover. */
+  | 'modify'
+  /** Ask to extend a rented booking. */
+  | 'extend'
+  /** Staff: record reaching, or trying to reach, the customer. */
+  | 'note_contact';
 
 export interface CustomerRef {
   id: string;
@@ -394,9 +400,19 @@ export interface BookingSummary {
   created_at: string;
 }
 
+/** A line's current choice, in the shape a change request sends it back. */
+export interface LineChoice {
+  variant_id: string;
+  selections: Record<string, string>;
+}
+
 export interface BookingLine {
   id: string;
   kind: OfferingKind;
+  /** The catalog entry whose sizes and options a change may choose. */
+  offering_id: string;
+  slug: string;
+  choice: LineChoice;
   name: string;
   image: Image | null;
   selection: string;
@@ -435,6 +451,24 @@ export interface BookingItem {
   returned_at: string | null;
   conditions: Condition[];
   inspection_notes: string;
+  /** Set when `actions` offers something for the allocated asset. */
+  allocation_id: string | null;
+  /** What the caller may do with this unit now, decided by the backend. */
+  actions: ItemAction[];
+}
+
+/** `replace_asset`: swap the allocated asset for another ready one of the same size. */
+export type ItemAction = 'replace_asset';
+
+export type ContactOutcome = 'REACHED' | 'UNREACHABLE';
+
+/** A staff note on reaching the customer; staff only. */
+export interface ContactNote {
+  id: string;
+  outcome: ContactOutcome;
+  note: string;
+  actor: string;
+  at: string;
 }
 
 export interface BookingTransition {
@@ -567,6 +601,83 @@ export interface BookingDetail extends BookingSummary {
   fees: FeeAssessment[];
   actions: BookingAction[];
   payment_options: PaymentOption[];
+  /** The change waiting for a decision, if any. */
+  modification: Modification | null;
+  /** Staff notes on reaching the customer, newest first; empty for customers. */
+  contact_notes: ContactNote[];
+}
+
+export type ModificationStatus = 'REQUESTED' | 'QUOTED' | 'AWAITING_PAYMENT' | 'CONFIRMED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED';
+
+export type ChangeKind = 'SIZE_EXCHANGE' | 'BUNDLE_CHANGE' | 'PACKAGE_CHANGE' | 'EXTENSION';
+
+/** What the caller may do with this change now, decided by the backend. */
+export type ModificationAction = 'quote' | 'record_payment' | 'confirm' | 'reject' | 'cancel';
+
+export interface ModificationLine {
+  line_id: string;
+  before: string;
+  after: string;
+  rent_before: Money;
+  /** Null until the change is quoted. */
+  rent_after: Money | null;
+  security_before: Money;
+  security_after: Money | null;
+}
+
+/** A change request (decisions D10, D14). Every amount comes from the backend. */
+export interface Modification {
+  id: string;
+  booking_id: string;
+  status: ModificationStatus;
+  kinds: ChangeKind[];
+  reason: string;
+  store_fault: boolean;
+  self_service: boolean;
+  requested_by: string;
+  created_at: string;
+  package_before: string;
+  package_after: string | null;
+  due_at_before: string;
+  due_at_after: string | null;
+  lines: ModificationLine[];
+  rent_before: Money;
+  rent_after: Money | null;
+  security_before: Money;
+  security_after: Money | null;
+  rent_delta: Money;
+  security_delta: Money;
+  /** The increase that must be paid before the change is confirmed. */
+  required_payment: Money;
+  paid: Money;
+  /** What is still to collect, per bucket. */
+  due_rent: Money;
+  due_security: Money;
+  hold_expires_at: string | null;
+  quoted_at: string | null;
+  decided_at: string | null;
+  /** The store's reason, for a rejected change. */
+  decision_note: string | null;
+  actions: ModificationAction[];
+}
+
+export interface LineChangeInput {
+  line_id: string;
+  kind: OfferingKind;
+  offering_id: string;
+  variant_id?: string;
+  selections?: Record<string, string>;
+}
+
+export interface ModificationInput {
+  changes: LineChangeInput[];
+  /** Changes the package of every line, or extends a rented booking. */
+  package_id?: string;
+  reason: string;
+  /** Staff only. */
+  store_fault?: boolean;
+  /** Price and hold at once; nothing is recorded if that fails. */
+  quote: boolean;
 }
 
 export interface CancellationPreview {
@@ -610,13 +721,27 @@ export interface OverdueAlert {
   booking: BookingSummary;
   overdue_hours: number;
   items_out: number;
+  last_contact: ContactNote | null;
 }
 
+export interface EndangeredBooking {
+  booking: BookingSummary;
+  /** Set when `actions` lets the caller move this booking to another asset. */
+  allocation_id: string | null;
+  actions: ItemAction[];
+  last_contact: ContactNote | null;
+}
+
+/** OVERDUE: a late return. LATE_DELIVERY: a late courier delivery needs the asset past its block (D42). */
+export type ConflictKind = 'OVERDUE' | 'LATE_DELIVERY';
+
 export interface ConflictAlert {
+  kind: ConflictKind;
   overdue_booking: BookingSummary;
   asset_code: string;
   item_name: string;
-  endangered: BookingSummary[];
+  last_contact: ContactNote | null;
+  endangered: EndangeredBooking[];
 }
 
 export interface OpsAlerts {

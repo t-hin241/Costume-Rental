@@ -2,7 +2,7 @@
 
 Tài liệu này mô tả API mà giao diện đang dùng và phần còn chờ tích hợp bên ngoài. Kiểu dữ liệu chi tiết nằm ở [src/lib/api/types.ts](src/lib/api/types.ts), danh sách lời gọi ở [src/lib/api/endpoints.ts](src/lib/api/endpoints.ts). Mock trong `src/mocks/` chỉ minh họa hợp đồng, không phải chính sách.
 
-Trạng thái ngày 2026-10-31: backend phục vụ mọi endpoint trong mục 2. Riêng thanh toán trực tuyến và giao nhận tận nơi chưa chạy, xem mục 3.
+Trạng thái ngày 2026-12-08: backend phục vụ mọi endpoint trong mục 2. Riêng thanh toán trực tuyến và giao nhận tận nơi chưa chạy, xem mục 3.
 
 ## 1. Quy ước chung
 
@@ -16,7 +16,7 @@ Trạng thái ngày 2026-10-31: backend phục vụ mọi endpoint trong mục 2
 
 ### Trường `actions`
 
-`BookingDetail.actions`, `Asset.actions`, `FinanceRefund.actions`, `FeeAssessment.actions` liệt kê thao tác người gọi được làm **lúc này**, do backend tính từ trạng thái, quyền và ownership. Giao diện chỉ hiện nút theo danh sách này. Backend vẫn kiểm tra lại khi nhận lệnh.
+`BookingDetail.actions`, `BookingItem.actions`, `Modification.actions`, `Asset.actions`, `FinanceRefund.actions`, `FeeAssessment.actions` liệt kê thao tác người gọi được làm **lúc này**, do backend tính từ trạng thái, quyền và ownership. Giao diện chỉ hiện nút theo danh sách này. Backend vẫn kiểm tra lại khi nhận lệnh.
 
 ## 2. Endpoint
 
@@ -60,7 +60,11 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 | `GET /bookings/{id}` | own hoặc `booking.read_all` |
 | `GET /bookings/{id}/cancellation-preview?reason=` | own hoặc `booking.cancel_any`. Khách luôn thấy điều khoản của khách; nhân viên truyền `NO_SHOW` hoặc `STAFF_DECISION`. Chạy đúng luật hủy thật, không lưu gì. Thời gian báo trước tính đến ngày nhận sớm nhất đơn từng có, không phải `pickup_at` hiện tại |
 | `POST /bookings/{id}/cancel` | `booking.cancel_own`/`_any` |
-| `POST /bookings/{id}/reschedule` | `booking.reschedule_own`/`_any`. Không tính phí và không làm giảm phí hủy về sau |
+| `POST /bookings/{id}/reschedule` `{ pickup_date, slot_id, reason }` | `booking.reschedule_own`/`_any`. Không tính phí và không làm giảm phí hủy về sau. Nhân viên bắt buộc `reason` (`400 rentals.reason_required`), đổi được cả đơn `PREPARING` (đơn quay về `CONFIRMED`) và khách nhận email lịch mới; khách chỉ đổi đơn `PENDING_CONFIRMATION`/`CONFIRMED` trước mốc tự đổi |
+| `POST /bookings/{id}/modifications` | `booking.modify_own`/`_any`. Xem mục "Sửa đơn" dưới bảng. Trả `201` thay đổi vừa tạo |
+| `GET /bookings/{id}/modifications?page&page_size` | own hoặc `booking.read_all`. Các thay đổi của đơn, mới nhất trước |
+| `POST /modifications/{id}/quote`, `/confirm` | `booking.modify_own`/`_any`, theo `actions` của thay đổi |
+| `POST /modifications/{id}/cancel` `{ note }` | `booking.modify_own`/`_any`. Khách rút yêu cầu đang mở |
 | `GET /bookings/{id}/deliveries` | own (`delivery.read_own`) hoặc `delivery.read_all`. Mỗi vận đơn: chiều, trạng thái, khung giờ, mã vận đơn, địa chỉ. Khách không nhận các trường xử lý nội bộ (`attempts`, `actions` rỗng). Nhân viên thấy đủ địa chỉ và SĐT người nhận theo cùng quy tắc D40, ngoài ra chỉ thấy tên, phường và 3 số cuối (D43) |
 | `GET`/`PUT /me/profile` | Đăng nhập |
 | `GET`/`POST /me/support-requests` | Đăng nhập. `booking_code` phải là đơn của chính khách |
@@ -72,6 +76,8 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 | `GET /bookings?q&status&from&to&page` | `booking.read_all`. Tìm theo SĐT chỉ ra đơn chưa kết thúc hoặc kết thúc chưa quá 30 ngày (trừ admin). Mọi tóm tắt đơn (`customer.phone`) chỉ hiện 3 số cuối, dạng `***567`, khi đơn đã kết thúc quá 30 ngày và tiền đã quyết toán; khách và admin luôn thấy đủ số (D40) |
 | `POST /bookings/{id}/confirm` | `booking.confirm` |
 | `POST /bookings/{id}/start-preparation` | `rental.prepare` |
+| `POST /bookings/{id}/allocations/{allocation}/replace` `{ reason }` | `rental.prepare`. Trước bàn giao, đổi tài sản đã giữ sang một tài sản khác cùng size đang `READY` và trống trong khoảng giữ hàng; tài sản cũ được trả ngay trong cùng transaction. Không còn tài sản cùng size: `409 rentals.no_replacement_asset` (đơn giữ nguyên); khi đó đổi size bằng sửa đơn với `store_fault`, đổi lịch hoặc hủy. Allocation của đơn khác: `400 rentals.asset_mismatch`. Sau bàn giao: `409 rentals.invalid_transition`. Trả `BookingDetail` |
+| `POST /bookings/{id}/contact-notes` `{ outcome, note }` | `booking.read_all` và `rental.return_receive`. Ghi lần liên hệ khách: `outcome` là `REACHED` hoặc `UNREACHABLE`, `note` tối đa 500 ký tự. Không đổi trạng thái đơn; audit ghi người và kết quả, không ghi nội dung. Đơn đã kết thúc: `409 rentals.contact_closed`. Trả `201` với `ContactNote { id, outcome, note, actor, at }` |
 | `POST /bookings/{id}/handover` | `rental.handover` |
 | `POST /bookings/{id}/returns` | `rental.return_receive` |
 | `POST /bookings/{id}/report-missing` | `rental.return_receive` |
@@ -79,14 +85,15 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 | `POST /bookings/{id}/inspections` | `rental.return_inspect`. Người không có quyền đọc đơn (quản lý kho) nhận `204`, không có body |
 | `POST /bookings/{id}/fees` | `fee.assess` |
 | `POST /bookings/{id}/fees/{fee}/decision` | `fee.approve`, `fee.waive` |
-| `POST /bookings/{id}/payments` (có `idempotency_key`, tối đa 64 ký tự) | `payment.record` |
+| `POST /bookings/{id}/payments` (có `idempotency_key`, tối đa 64 ký tự) | `payment.record`. `modification_ref` (tùy chọn) thu phần tăng của thay đổi đang chờ thanh toán; thay đổi phải thuộc đơn trong đường dẫn (`400`). Thu đủ phần tăng thì thay đổi được áp dụng ngay (D45) |
+| `POST /modifications/{id}/reject` `{ note }` | `booking.modify_any`. Bắt buộc lý do, khách thấy lý do |
 | `POST /bookings/{id}/refunds/{refund}/approve`, `/reject` | `refund.approve` |
 | `POST /bookings/{id}/refunds/{refund}/payout` | `payment.record` |
 | `POST /bookings/{id}/settle` | `refund.create` |
 | `POST /bookings/{id}/complete` | `booking.complete` |
 | `GET /ops/overview` | `booking.read_all` |
 | `GET /ops/schedule?from&to` | `booking.read_all`. `to` là ngày cuối, được tính. Đơn chưa giao hiện `HANDOVER`, đơn đang thuê hiện `RETURN` |
-| `GET /ops/alerts` | `booking.read_all` hoặc `inventory.read` |
+| `GET /ops/alerts` | `booking.read_all` hoặc `inventory.read`. Xem mục 6 |
 | `GET /inventory/assets?q&status&page` | `inventory.read` |
 | `GET /inventory/assets/{id}/history` | `inventory.read` |
 | `POST /inventory/assets/{id}/status` | Theo `actionPermissions` |
@@ -101,6 +108,18 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 | `POST /delivery/tasks/{id}/collected` | `delivery.manage`. Khách nhận tại quầy kiện hãng không giao được |
 | `POST /delivery/tasks/{id}/received` | `delivery.manage`. Kiện chiều về đã đến cửa hàng: tài sản sang kiểm tra, tính phí trễ như trả tại quầy |
 | `POST /delivery/tasks/{id}/cancellation-confirmed` | `delivery.manage`. Hãng đã hủy vận đơn mà cửa hàng yêu cầu hủy khi đơn bị hủy |
+
+#### Sửa đơn (D10, D14, D45)
+
+`POST /bookings/{id}/modifications` nhận `{ changes: [{ line_id, kind, offering_id, variant_id | selections }], package_id, reason, store_fault, quote }`. Không gửi số lượng, giá hay trạng thái. `BookingLine` có `offering_id`, `slug` (mở `GET /catalog/offerings/{kind}/{slug}` để lấy size và tùy chọn) và `choice` (lựa chọn hiện tại). Đổi gói chỉ cần `package_id`; các dòng giữ lựa chọn. Đơn đang thuê chỉ nhận `package_id` dài hơn (gia hạn), khác thì `400 rentals.after_handover_change`. `store_fault` chỉ nhân viên (`400` với khách).
+
+`quote: true` tạo và báo giá trong một transaction: giữ hàng mới đến `hold_expires_at`, trả `QUOTED` hoặc `AWAITING_PAYMENT` (`required_payment` > 0). Nếu hết hàng (`409 inventory.insufficient`), quá hạn tự sửa hoặc đơn đã bàn giao (`403 rentals.self_service_closed`), hết lượt đổi size online (`403 rentals.self_service_size_changes_used`) thì không ghi gì; khách gửi lại với `quote: false` để tạo yêu cầu `REQUESTED` cho cửa hàng báo giá. Đã có thay đổi mở: `409 rentals.modification_open`.
+
+`Modification` gồm trạng thái, `kinds` (`SIZE_EXCHANGE`, `BUNDLE_CHANGE`, `PACKAGE_CHANGE`, `EXTENSION`), người yêu cầu (`Bạn`/`Cửa hàng` với khách), từng dòng trước/sau, gói và hạn trả trước/sau, tiền thuê và tiền bảo đảm trước/sau (`null` khi chưa báo giá), `rent_delta`, `security_delta`, `required_payment`, `paid`, `due_rent`, `due_security` (còn phải thu theo khoản), `hold_expires_at`, `decision_note` (lý do từ chối) và `actions`: `quote`, `record_payment` (nhân viên thu phần chênh), `confirm`, `reject` (nhân viên), `cancel` (khách). Xác nhận khi chưa thu đủ: `409 rentals.insufficient_funds`. `BookingDetail.modification` là thay đổi đang mở (hoặc `null`); `BookingDetail.actions` có `modify` (trước bàn giao) và `extend` (đơn đang thuê) khi người gọi được gửi thay đổi.
+
+#### Tài sản của đơn và liên hệ khách (T02)
+
+`BookingItem` có `allocation_id` và `actions` (`replace_asset`). `allocation_id` chỉ có giá trị khi `actions` không rỗng, tức nhân viên có `rental.prepare` và đơn chưa bàn giao, không có thay đổi mở; còn lại là `null`. `BookingDetail.contact_notes` là các lần liên hệ khách, mới nhất trước (tối đa 20), chỉ có với người có `booking.read_all`; khách nhận mảng rỗng. `BookingDetail.actions` có `note_contact` khi người gọi được ghi liên hệ (đơn chưa kết thúc).
 
 Đơn giao tận nơi: `POST /bookings/{id}/handover` là lúc giao kiện cho shipper và cần vận đơn chiều giao đã có mã (`409 delivery.shipment_required`). Phí giao lại: `POST /bookings/{id}/fees` với `kind: REDELIVERY`, `task_id`, `attempt_id`; số tiền lấy theo khu vực của đơn, tối đa một khoản mỗi vận đơn.
 
@@ -164,4 +183,13 @@ Công thức đã chốt (D37). Con số để quản trị xem, không dùng ch
 
 ## 6. Cảnh báo vận hành
 
-Không có khái niệm "nguy cơ thiếu hàng" riêng (chủ sản phẩm chốt 2026-10-31): `POST /availability` chỉ tính asset `READY` là còn hàng (D33), và lúc đặt hệ thống từ chối khi không đủ tài sản. Màn hình cảnh báo gồm đơn trả trễ và đơn bị ảnh hưởng (`OverdueConflicts`), theo yêu cầu cảnh báo xung đột trả trễ trong `AGENTS.md`. `counters.conflicts` là số đơn bị ảnh hưởng.
+Không có khái niệm "nguy cơ thiếu hàng" riêng (chủ sản phẩm chốt 2026-10-31): `POST /availability` chỉ tính asset `READY` là còn hàng (D33), và lúc đặt hệ thống từ chối khi không đủ tài sản. Màn hình cảnh báo gồm đơn trả trễ và đơn bị ảnh hưởng (`OverdueConflicts`), theo yêu cầu cảnh báo xung đột trả trễ trong `AGENTS.md`. `counters.conflicts` là số tài sản đang có đơn sau bị ảnh hưởng.
+
+`GET /ops/alerts` trả `{ overdue, conflicts }`:
+
+- `overdue[]`: `{ booking, overdue_hours, items_out, last_contact }`. Chỉ người có `booking.read_all`.
+- `conflicts[]`: `{ kind, overdue_booking, asset_code, item_name, last_contact, endangered[] }`. `kind` là `OVERDUE` (món quá hạn chưa về, đơn sau bắt đầu trong 7 ngày tới) hoặc `LATE_DELIVERY` (giao muộn làm hạn trả lùi vào lịch của đơn sau, D46; hiện ngay khi phát sinh, chưa cần quá hạn). Một tài sản chỉ hiện một lần.
+- `endangered[]`: `{ booking, allocation_id, actions, last_contact }`. `actions` có `replace_asset` (và `allocation_id` có giá trị) khi người gọi đổi được tài sản cho đơn đó.
+- `last_contact` là lần liên hệ khách mới nhất của đơn hoặc `null`; người chỉ có `inventory.read` luôn nhận `null` và không thấy khách hàng.
+
+Cảnh báo tự biến mất khi món đã về hoặc đơn sau không còn giữ tài sản đó (đã đổi tài sản, đổi lịch hoặc hủy).

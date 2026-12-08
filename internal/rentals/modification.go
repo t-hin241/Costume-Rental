@@ -162,11 +162,14 @@ func (b *Booking) RequestModification(req ModificationRequest) (*Modification, T
 	return m, b.modTransition(m, req.Actor, req.Now, "requested"), nil
 }
 
-// modifiable checks the booking can take a change from this scope.
+// modifiable checks the booking can take a change from this scope. Customers
+// may ask for an extension of a rented booking (classify allows nothing else
+// after handover), but only staff quote it: the self-service window ended at
+// pickup.
 func (b *Booking) modifiable(scope identity.Scope, now time.Time) error {
 	switch scope {
 	case identity.ScopeOwn:
-		if err := b.requireStatus(ActionModify, StatusPendingConfirmation, StatusConfirmed); err != nil {
+		if err := b.requireStatus(ActionModify, StatusPendingConfirmation, StatusConfirmed, StatusRented); err != nil {
 			return err
 		}
 	case identity.ScopeAny:
@@ -293,11 +296,8 @@ func (m *Modification) Quote(b *Booking, in QuoteInput) (Transition, error) {
 		return Transition{}, err
 	}
 	if in.Scope == identity.ScopeOwn {
-		if !in.Now.Before(b.Schedule.PickupAt.Add(-b.Policy.Modification.SelfServiceCutoff)) {
-			return Transition{}, fmt.Errorf("booking %s: %w", b.ID, ErrSelfServiceClosed)
-		}
-		if slices.Contains(m.Kinds, ChangeSizeExchange) && b.SelfServiceSizeChanges >= b.Policy.Modification.SelfServiceSizeChanges {
-			return Transition{}, fmt.Errorf("booking %s: %w", b.ID, ErrSelfServiceExhausted)
+		if err := m.selfQuotable(b, in.Now); err != nil {
+			return Transition{}, err
 		}
 	}
 
@@ -390,6 +390,64 @@ func (m *Modification) Quote(b *Booking, in QuoteInput) (Transition, error) {
 		m.Status = ModAwaitingPayment
 	}
 	return b.modTransition(m, in.Actor, in.Now, "quoted"), nil
+}
+
+// selfQuotable checks the customer may price their own change: before
+// handover (an extension is staff work, decision D10), inside the
+// self-service window and, for a size change, within the online allowance.
+func (m *Modification) selfQuotable(b *Booking, now time.Time) error {
+	if b.Status == StatusRented || !now.Before(b.Schedule.PickupAt.Add(-b.Policy.Modification.SelfServiceCutoff)) {
+		return fmt.Errorf("booking %s: %w", b.ID, ErrSelfServiceClosed)
+	}
+	if slices.Contains(m.Kinds, ChangeSizeExchange) && b.SelfServiceSizeChanges >= b.Policy.Modification.SelfServiceSizeChanges {
+		return fmt.Errorf("booking %s: %w", b.ID, ErrSelfServiceExhausted)
+	}
+	return nil
+}
+
+// Open reports whether the change still waits for a decision.
+func (m *Modification) Open() bool { return m.Status.open() }
+
+// HoldLive reports whether a quoted change still holds its inventory.
+func (m *Modification) HoldLive(now time.Time) bool {
+	return m.HoldExpiresAt != nil && now.Before(*m.HoldExpiresAt)
+}
+
+// ModificationAction names what a user can do with a change request now,
+// for the client to show. The methods still check everything themselves.
+type ModificationAction string
+
+const (
+	ModDoQuote         ModificationAction = "quote"
+	ModDoRecordPayment ModificationAction = "record_payment"
+	ModDoConfirm       ModificationAction = "confirm"
+	ModDoReject        ModificationAction = "reject"
+	ModDoCancel        ModificationAction = "cancel"
+)
+
+// Actions lists what p may do with the change now. paid is what was received
+// for it (payments.Ledger.PaidForModification). Staff reject; the customer
+// withdraws their own.
+func (m *Modification) Actions(b *Booking, p identity.Principal, paid money.Money, now time.Time) []ModificationAction {
+	var out []ModificationAction
+	scope, err := Authorize(p, ActionModify, b)
+	if err != nil || !m.Status.open() || b.OpenModification != m.ID {
+		return out
+	}
+	add := func(a ModificationAction, ok bool) {
+		if ok {
+			out = append(out, a)
+		}
+	}
+	add(ModDoQuote, m.Status == ModRequested && b.modifiable(scope, now) == nil &&
+		(scope == identity.ScopeAny || m.selfQuotable(b, now) == nil))
+	quoted := m.Status != ModRequested && m.HoldLive(now) && b.modifiable(identity.ScopeAny, now) == nil
+	covered := paid.Amount() >= m.RequiredPayment.Amount()
+	add(ModDoRecordPayment, quoted && !covered && p.Can(identity.PermPaymentRecord))
+	add(ModDoConfirm, quoted && covered)
+	add(ModDoReject, scope == identity.ScopeAny)
+	add(ModDoCancel, scope == identity.ScopeOwn)
+	return out
 }
 
 // Confirm applies a quoted change once any increase is paid. paid is the sum

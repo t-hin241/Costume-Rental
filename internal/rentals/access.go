@@ -27,6 +27,9 @@ var bookingPermissions = map[Action]actionPermissions{
 	ActionComplain:         {own: identity.PermComplaintCreateOwn, any: identity.PermDeliveryManage},
 	ActionInspectAsset:     {any: identity.PermRentalReturnInspect},
 	ActionComplete:         {any: identity.PermBookingComplete},
+	// Reaching a customer about a late return or a booking it endangers;
+	// the note is read with the booking, so booking.read_all is required too.
+	ActionNoteContact: {any: identity.PermRentalReturnReceive},
 }
 
 // AuthorizeCreate checks a principal may book for themself. The customer of
