@@ -31,7 +31,9 @@ Thumbs.db
 
 #documents
 docs/
+note/
 AGENTS.md
+CLAUDE.md
 restore_key.md
 # Tooling output anywhere (e.g. the staging edge Worker on develop)
 node_modules/
