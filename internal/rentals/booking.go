@@ -187,6 +187,10 @@ type Booking struct {
 	// ServiceCredits are rent refunds for accepted delivery complaints;
 	// RentTotal is already reduced by them.
 	ServiceCredits []ServiceCredit
+	// TermsVersion and TermsAcceptedAt record the rental terms the customer
+	// accepted when booking (decision D50); empty when none were published.
+	TermsVersion    string
+	TermsAcceptedAt *time.Time
 }
 
 // Transition is the audit record of a booking action.

@@ -68,6 +68,10 @@ func (c Contact) Label() string {
 const (
 	UserActive UserStatus = "ACTIVE"
 	UserLocked UserStatus = "LOCKED"
+	// UserClosed: closed at the customer's request (decision D50). Login is
+	// refused for good and the account cannot be unlocked; its bookings and
+	// money stay.
+	UserClosed UserStatus = "CLOSED"
 )
 
 var (
@@ -75,6 +79,8 @@ var (
 	ErrSelfRoleChange   = domainerr.New(domainerr.KindForbidden, "identity.self_role_change", "users cannot change their own roles")
 	ErrAdminGrantNeeded = domainerr.New(domainerr.KindForbidden, "identity.admin_required", "only an admin can grant or revoke the admin role")
 	ErrSelfLock         = domainerr.New(domainerr.KindForbidden, "identity.self_lock", "users cannot lock their own account")
+	ErrAccountClosed    = domainerr.New(domainerr.KindInvalidState, "identity.account_closed", "the account was closed at the customer's request")
+	ErrNotCustomer      = domainerr.New(domainerr.KindInvalidState, "identity.not_customer", "only a customer account can be closed this way")
 	ErrReasonRequired   = domainerr.New(domainerr.KindInvalid, "identity.reason_required", "a reason is required")
 )
 
@@ -181,7 +187,7 @@ func (u *User) Lock(actor Principal, reason string, now time.Time) (AccountChang
 		return AccountChange{}, ErrReasonRequired
 	}
 	change := AccountChange{UserID: u.ID, Action: "user.lock", Actor: actor.Actor(), At: now.UTC(), Reason: reason}
-	if u.Status == UserLocked {
+	if u.Status == UserLocked || u.Status == UserClosed {
 		return change, nil
 	}
 	u.Status = UserLocked
@@ -201,12 +207,39 @@ func (u *User) Unlock(actor Principal, reason string, now time.Time) (AccountCha
 	if strings.TrimSpace(reason) == "" {
 		return AccountChange{}, ErrReasonRequired
 	}
+	if u.Status == UserClosed {
+		return AccountChange{}, ErrAccountClosed
+	}
 	change := AccountChange{UserID: u.ID, Action: "user.unlock", Actor: actor.Actor(), At: now.UTC(), Reason: reason}
 	if u.Status == UserActive {
 		return change, nil
 	}
 	u.Status = UserActive
 	change.Changed = true
+	return change, nil
+}
+
+// Close ends a customer's account at their request (decision D50): login is
+// refused for good and sessions end. Staff accounts are closed by removing
+// roles and locking, never this way. Closing twice changes nothing.
+func (u *User) Close(actor Principal, reason string, now time.Time) (AccountChange, error) {
+	if err := actor.Require(PermCustomerProfileErase); err != nil {
+		return AccountChange{}, err
+	}
+	if strings.TrimSpace(reason) == "" {
+		return AccountChange{}, ErrReasonRequired
+	}
+	for _, r := range u.Roles {
+		if r != RoleCustomer {
+			return AccountChange{}, ErrNotCustomer
+		}
+	}
+	change := AccountChange{UserID: u.ID, Action: "user.close", Actor: actor.Actor(), At: now.UTC(), Reason: reason}
+	if u.Status == UserClosed {
+		return change, nil
+	}
+	u.Status = UserClosed
+	change.Changed, change.RevokeSessions = true, true
 	return change, nil
 }
 

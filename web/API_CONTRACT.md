@@ -28,7 +28,7 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 |---|---|
 | Các route `/auth/*` | Đăng nhập, đăng ký, xác minh email, quên mật khẩu, MFA, bảo mật |
 | `GET /admin/users/{id}`, `PUT`/`DELETE /admin/users/{id}/roles/{role}` | Người dùng |
-| `POST /admin/users/{id}/lock`, `/unlock`, `/mfa-reset` | Người dùng |
+| `POST /admin/users/{id}/lock`, `/unlock`, `/mfa-reset` | Người dùng. Tài khoản `CLOSED` (đóng theo yêu cầu, D50) không mở khóa được: `409 identity.account_closed` |
 | `GET`/`POST /admin/permission-matrix` | Phân quyền |
 
 ### Công khai
@@ -43,6 +43,7 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 | `GET /store/calendar?from&to&outbound` | Tối đa 62 ngày. `min_date` là ngày đầu tiên còn slot đặt được. `outbound=COURIER` trả các khung giờ giao thay cho slot quầy (thời gian thuê bắt đầu ở cuối khung); chưa nạp khu vực giao nhận thì không có khung nào |
 | `GET /store/fulfillment-options` | `STORE`, cộng `COURIER` khi đã nạp khu vực giao nhận (D43). `zones` liệt kê khu vực đang phục vụ với `wards` (`code`, `name`) và phí `outbound_fee`, `return_fee`, `redelivery_fee` |
 | `GET /policies/public` | Phần chính sách khách được xem |
+| `GET /policies/terms` | Điều khoản thuê đang hiệu lực: `{ terms: { version, title, body } \| null }` (D50) |
 | `GET /media/{name}` | Ảnh đã tải lên, cache lâu dài vì tên ngẫu nhiên và file không đổi |
 | `POST /availability` | Kiểm tra tham khảo, có giới hạn tần suất theo IP |
 | `POST /quotes` | Báo giá đủ các khoản, có giới hạn tần suất theo IP |
@@ -55,7 +56,7 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 
 | Phương thức, đường dẫn | Quyền |
 |---|---|
-| `POST /bookings` (bắt buộc `request_key`, tối đa 64 ký tự) | `booking.create_own`. Gửi lại cùng key, kể cả đồng thời, trả về đơn đã tạo. Đã có `max_unpaid_holds` đơn đang giữ hàng chưa thu đồng nào thì trả `409 rentals.too_many_unpaid_holds`; thanh toán, hủy hoặc hết hạn giữ hàng thì đơn đó thôi được tính |
+| `POST /bookings` (bắt buộc `request_key`, tối đa 64 ký tự) | `booking.create_own`. Gửi lại cùng key, kể cả đồng thời, trả về đơn đã tạo. Đã có `max_unpaid_holds` đơn đang giữ hàng chưa thu đồng nào thì trả `409 rentals.too_many_unpaid_holds`; thanh toán, hủy hoặc hết hạn giữ hàng thì đơn đó thôi được tính. Khi đã đăng điều khoản thuê, body phải có `accepted_terms` đúng phiên bản đang hiệu lực: thiếu thì `400 rentals.terms_not_accepted`, sai bản thì `409 rentals.terms_outdated`; `BookingDetail` có `terms_version`, `terms_accepted_at` (D50) |
 | `GET /me/bookings?scope=active\|history` | `booking.read_own` |
 | `GET /bookings/{id}` | own hoặc `booking.read_all` |
 | `GET /bookings/{id}/cancellation-preview?reason=` | own hoặc `booking.cancel_any`. Khách luôn thấy điều khoản của khách; nhân viên truyền `NO_SHOW` hoặc `STAFF_DECISION`. Chạy đúng luật hủy thật, không lưu gì. Thời gian báo trước tính đến ngày nhận sớm nhất đơn từng có, không phải `pickup_at` hiện tại |
@@ -70,6 +71,10 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 | `POST /evidence` | Đăng nhập, `complaint.create_own` hoặc `delivery.manage`; 30 lần/giờ/người. Body là chính file ảnh như `POST /admin/media/images`. Trả `201 { name, url, content_type, size }`; đưa `name` vào `evidence` của khiếu nại |
 | `GET /evidence/{name}` | Người tải lên, khách chủ đơn có khiếu nại dùng ảnh, hoặc `delivery.manage`; người khác nhận `404`. `Cache-Control: private, no-store` |
 | `GET`/`PUT /me/profile` | Đăng nhập |
+| `GET /me/data-export` | Đăng nhập; 5 lần/giờ/người. File JSON (`Content-Disposition: attachment`): `account` (email, họ tên, SĐT), `bookings` (đúng `BookingDetail` khách thấy, kèm `deliveries`), `support`. Không có dữ liệu nội bộ. Có audit `customer.data_exported` (D50) |
+| `GET /me/account-closure` | `booking.read_own`. `{ request, blockers }`: yêu cầu đóng tài khoản gần nhất (đang chờ trước) và điều đang chặn một yêu cầu mới (`OPEN_BOOKING`, `MONEY_OPEN`, `OPEN_FEE`, `OPEN_SUPPORT`) |
+| `POST /me/account-closure` | `booking.read_own`, chỉ tài khoản khách hàng (`409 identity.not_customer`). Trả `201 ClosureRequest { id, status, requested_at, decided_at, note }`; bị chặn `409 retention.closure_blocked`; đã có yêu cầu chờ `409 retention.closure_open` |
+| `POST /me/account-closure/cancel` | Rút yêu cầu đang chờ của mình, `204`; không có thì `404` |
 | `GET`/`POST /me/support-requests` | Đăng nhập. `booking_code` phải là đơn của chính khách |
 
 ### Vận hành
@@ -146,7 +151,11 @@ Chỉ đơn giao tận nơi đã được hãng giao, trong `complaint_window` (
 | `GET /admin/dashboard?range_days=` | `revenue.read` hoặc `policy.manage` |
 | `GET /admin/users?q&role&page` | `user.role_manage` |
 | `GET /admin/profile-retention?page&page_size` | `customer.profile_erase`. Hồ sơ khách của tài khoản không hoạt động 24 tháng, cũ nhất trước, kèm `blockers` (`OPEN_BOOKING`, `MONEY_OPEN`, `OPEN_FEE`, `OPEN_SUPPORT`); rỗng thì xóa được (D39) |
-| `POST /admin/users/{id}/profile-erase` (bắt buộc `reason`) | `customer.profile_erase`. Xóa họ tên và SĐT, trả `204`; còn `blockers` hoặc chưa đủ 24 tháng trả `409 retention.profile_kept`; không có hồ sơ trả `404` |
+| `POST /admin/users/{id}/profile-erase` (bắt buộc `reason`) | `customer.profile_erase`. Xóa họ tên và SĐT, cùng địa chỉ/SĐT người nhận phía khách của mọi vận đơn, nội dung ghi chú liên hệ, mô tả và ảnh khiếu nại (D50); trả `204`; còn `blockers` hoặc chưa đủ 24 tháng trả `409 retention.profile_kept`; không có hồ sơ trả `404` |
+| `GET /admin/account-closures` | `customer.profile_erase`. Yêu cầu đóng tài khoản đang chờ, cũ nhất trước, kèm `user_id`, `email`, `full_name`, `blockers` hiện tại (D50) |
+| `POST /admin/account-closures/{id}/complete` (bắt buộc `reason`) | `customer.profile_erase`. Đóng tài khoản: trạng thái `CLOSED`, thu hồi phiên, xóa dữ liệu cá nhân như trên; `204`. Còn `blockers`: `409 retention.closure_blocked`; đã quyết định: `409 retention.closure_decided` |
+| `POST /admin/account-closures/{id}/reject` (bắt buộc `reason`) | `customer.profile_erase`. Khách thấy lý do; `204` |
+| `POST /admin/terms` `{ version, title, body, reason }` | `policy.manage`. Đăng phiên bản điều khoản thuê mới và cho hiệu lực (bất biến; phiên bản trùng bị từ chối); `201` (D50) |
 | `GET /admin/audit-events?q&result&page` | `audit.read` |
 | `GET`/`POST`/`PUT /admin/catalog/items`, `/bundles` | `catalog.manage`. `category_ids` là danh sách có thứ tự, tối đa 10, danh mục đầu tiên hiện trên thẻ sản phẩm |
 | `POST /admin/media/images` | `catalog.manage`, 300 lần/giờ/người. Body là chính file ảnh (không multipart). Trả `201 { url, content_type, size }`; đưa `url` vào `images` của món hoặc bộ. Nội dung file quyết định định dạng: chỉ nhận JPEG, PNG, WebP, lỗi `media.unsupported_image`; quá `MEDIA_MAX_BYTES` hoặc quá 50 triệu điểm ảnh trả `media.file_too_large`. Ảnh tải lên nhưng không được lưu vào sản phẩm vẫn nằm trên ổ đĩa |

@@ -28,7 +28,8 @@ export interface MFAEnrollment {
   otpauth_uri: string;
 }
 
-export type UserStatus = 'ACTIVE' | 'LOCKED';
+/** CLOSED: closed at the customer's request (D50); it can never sign in again. */
+export type UserStatus = 'ACTIVE' | 'LOCKED' | 'CLOSED';
 
 export interface User {
   id: string;
@@ -273,6 +274,39 @@ export interface BookingInput {
   lines: BookingLineInput[];
   address?: DeliveryAddress;
   coupon_code?: string;
+  /** The rental terms version the customer ticked; required once terms are published (D50). */
+  accepted_terms?: string;
+}
+
+/** The rental terms in force (D50); the text comes from the shop. */
+export interface RentalTerms {
+  version: string;
+  title: string;
+  body: string;
+}
+
+export type ClosureStatus = 'REQUESTED' | 'CANCELLED' | 'COMPLETED' | 'REJECTED';
+
+export interface ClosureRequest {
+  id: string;
+  status: ClosureStatus;
+  requested_at: string;
+  decided_at: string | null;
+  /** The admin's reason when rejected or completed. */
+  note: string;
+}
+
+/** The customer's latest closure request and what would block a new one now. */
+export interface ClosureState {
+  request: ClosureRequest | null;
+  blockers: RetentionBlocker[];
+}
+
+export interface ClosureReview extends ClosureRequest {
+  user_id: string;
+  email: string;
+  full_name: string;
+  blockers: RetentionBlocker[];
 }
 
 export interface Shortage {
@@ -671,6 +705,9 @@ export interface BookingDetail extends BookingSummary {
   contact_notes: ContactNote[];
   /** Delivery complaints, oldest first. */
   complaints: Complaint[];
+  /** The rental terms accepted when booking (D50); null when none were published. */
+  terms_version: string | null;
+  terms_accepted_at: string | null;
 }
 
 export type ModificationStatus = 'REQUESTED' | 'QUOTED' | 'AWAITING_PAYMENT' | 'CONFIRMED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED';

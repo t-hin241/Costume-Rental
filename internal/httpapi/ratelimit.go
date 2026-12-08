@@ -31,6 +31,8 @@ type RateLimits struct {
 	ImageUploadPerUser   ratelimit.Rate // product images, which fill the disk
 	// EvidenceUploadPerUser: complaint photos; customers may upload them.
 	EvidenceUploadPerUser ratelimit.Rate
+	// DataExportPerUser: a customer downloading their own data (D50).
+	DataExportPerUser ratelimit.Rate
 }
 
 // DefaultRateLimits returns the approved limits.
@@ -51,13 +53,14 @@ func DefaultRateLimits() RateLimits {
 		QuotePerIP:            ratelimit.Rate{N: 120, Window: time.Minute},
 		ImageUploadPerUser:    ratelimit.Rate{N: 300, Window: time.Hour},
 		EvidenceUploadPerUser: ratelimit.Rate{N: 30, Window: time.Hour},
+		DataExportPerUser:     ratelimit.Rate{N: 5, Window: time.Hour},
 	}
 }
 
 func (l RateLimits) all() []ratelimit.Rate {
 	return []ratelimit.Rate{l.LoginPerIP, l.LoginPerEmail, l.RegisterPerIP, l.ResetPerIP, l.ResetPerEmail, l.ResetConfirmIP,
 		l.PasswordPerUser, l.VerifyResendPerIP, l.VerifyResendPerEmail, l.VerifyConfirmPerIP, l.MFAPerIP, l.MFAPerUser, l.QuotePerIP, l.ImageUploadPerUser,
-		l.EvidenceUploadPerUser}
+		l.EvidenceUploadPerUser, l.DataExportPerUser}
 }
 
 // LongestWindow is how long counters must be kept.

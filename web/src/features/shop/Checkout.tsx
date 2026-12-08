@@ -75,9 +75,13 @@ export default function Checkout() {
   });
 
   const requestKey = useRequestKey();
+  // Rental terms the customer accepts with the booking (D50); none published
+  // means only the rental policy is shown.
+  const terms = useQuery({ queryKey: ['rental-terms'], queryFn: storeApi.terms, staleTime: 5 * 60_000 });
+  const termsVersion = terms.data?.terms?.version;
 
   const place = useAction(
-    (body: BookingInput) => bookingApi.place({ ...body, request_key: requestKey(body) }),
+    (body: BookingInput) => bookingApi.place({ ...body, request_key: requestKey(body), ...(termsVersion ? { accepted_terms: termsVersion } : {}) }),
     {
       inline: true,
       success: 'Đã tạo đơn thuê.',
@@ -112,7 +116,7 @@ export default function Checkout() {
   }
 
   const couponError = quote.error instanceof ApiError && quote.error.code.startsWith('promotions.') ? quote.error : null;
-  const canSubmit = Boolean(input && agreed && availability.data?.available && quote.data);
+  const canSubmit = Boolean(input && agreed && availability.data?.available && quote.data && !terms.isPending);
 
   return (
     <div className="container" style={{ paddingTop: 24 }}>
@@ -214,7 +218,10 @@ export default function Checkout() {
               {store.data && (store.data.online_payment_available
                 ? <Notice tone="info" title="Thanh toán trực tuyến">Sau khi đặt, bạn chọn số tiền và hình thức thanh toán trên trang đơn thuê.</Notice>
                 : <Notice tone="info" title="Thanh toán tại cửa hàng">{store.data.payment_instructions}</Notice>)}
-              <Checkbox label={<>Tôi đồng ý với <Link className="link" to="/policies" target="_blank">chính sách thuê</Link></>}
+              <Checkbox
+                label={termsVersion
+                  ? <>Tôi đã đọc và đồng ý với <Link className="link" to="/policies#terms" target="_blank">điều khoản thuê</Link> (bản {termsVersion}) và <Link className="link" to="/policies" target="_blank">chính sách thuê</Link></>
+                  : <>Tôi đồng ý với <Link className="link" to="/policies" target="_blank">chính sách thuê</Link></>}
                 checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
               <FormError error={place.error} />
               {session

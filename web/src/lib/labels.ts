@@ -1,6 +1,6 @@
 import type {
   AssessmentStatus, AssetAction, AssetStatus, AuditResult, BookingAction, BookingItemState, BookingStatus, Bucket,
-  CampaignStatus, ComplaintKind, ComplaintStatus, ConflictKind, ContactOutcome, CampaignType, CatalogStatus, ChangeKind, ChargeKind, Condition, DeliveryDirection, DeliveryFault, DeliveryStatus, FeeKind, FollowUp, FundsRequirement, LegMode,
+  CampaignStatus, ClosureStatus, ComplaintKind, ComplaintStatus, ConflictKind, ContactOutcome, CampaignType, CatalogStatus, ChangeKind, ChargeKind, Condition, DeliveryDirection, DeliveryFault, DeliveryStatus, FeeKind, FollowUp, FundsRequirement, LegMode,
   ModificationAction, ModificationStatus, PaymentChannel, PaymentMethod, PaymentPurpose, PaymentState, PaymentStatus, RefundStatus, RetentionBlocker, Role, SupportStatus, SupportTopic, UserStatus,
   ReportGroup, RevenueCategory, RevenueMismatch, RevenueSource, ThresholdLevel, TxnKind,
 } from './api/types';
@@ -177,6 +177,14 @@ export const retentionBlocker: Record<RetentionBlocker, string> = {
 export const userStatus: Record<UserStatus, StatusLabel> = {
   ACTIVE: { label: 'Đang hoạt động', tone: 'success' },
   LOCKED: { label: 'Đã khóa', tone: 'danger' },
+  CLOSED: { label: 'Đã đóng theo yêu cầu', tone: 'neutral' },
+};
+
+export const closureStatus: Record<ClosureStatus, StatusLabel> = {
+  REQUESTED: { label: 'Chờ cửa hàng xử lý', tone: 'warning' },
+  CANCELLED: { label: 'Đã rút yêu cầu', tone: 'neutral' },
+  COMPLETED: { label: 'Đã đóng tài khoản', tone: 'success' },
+  REJECTED: { label: 'Không thực hiện', tone: 'danger' },
 };
 
 export const catalogStatus: Record<CatalogStatus, StatusLabel> = {

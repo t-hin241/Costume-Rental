@@ -15,6 +15,7 @@ import (
 	"webee_rentor/internal/audit"
 	"webee_rentor/internal/audit/auditpg"
 	"webee_rentor/internal/identity"
+	"webee_rentor/internal/media"
 	"webee_rentor/internal/payments/paymentspg"
 	"webee_rentor/internal/platform/ids"
 	"webee_rentor/internal/platform/postgres"
@@ -26,9 +27,10 @@ import (
 
 // Service holds the dependencies of the retention use cases.
 type Service struct {
-	pool  *pgxpool.Pool
-	now   func() time.Time
-	newID func() string
+	pool     *pgxpool.Pool
+	evidence media.Store
+	now      func() time.Time
+	newID    func() string
 }
 
 // New builds the service.
@@ -94,9 +96,11 @@ func factsOf(ctx context.Context, q postgres.Querier, r retentionpg.Profile) (re
 	return f, nil
 }
 
-// EraseProfile deletes a customer's name and phone once the account has been
-// unused for the retention period and nothing keeps the profile. The account,
-// its email and its bookings stay. The customer's lock queues the erasure
+// EraseProfile deletes a customer's personal data once the account has been
+// unused for the retention period and nothing keeps the profile: name and
+// phone, and with them the recipient details of their shipments, contact
+// notes and complaint photos (D50). The account, its email and its bookings
+// stay. The customer's lock queues the erasure
 // with a booking being placed, so a new booking either counts as activity or
 // waits.
 func (s *Service) EraseProfile(ctx context.Context, p identity.Principal, user identity.UserID, reason string) error {
@@ -107,6 +111,7 @@ func (s *Service) EraseProfile(ctx context.Context, p identity.Principal, user i
 	if reason == "" {
 		return retention.ErrReasonRequired
 	}
+	var done erasure
 	err := postgres.InTx(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := rentalspg.LockCustomerHolds(ctx, tx, user); err != nil {
 			return err
@@ -123,18 +128,20 @@ func (s *Service) EraseProfile(ctx context.Context, p identity.Principal, user i
 		if err := f.CheckErasable(now); err != nil {
 			return err
 		}
-		if err := retentionpg.DeleteProfile(ctx, tx, user); err != nil {
+		if done, err = erase(ctx, tx, user); err != nil {
 			return err
 		}
+		refs := done.refs()
+		refs["last_activity"] = r.LastActivity.Format(time.RFC3339)
 		return auditpg.Append(ctx, tx, audit.Event{
 			ID: s.newID(), OccurredAt: now, Actor: p.Actor(), Action: "customer.profile_erased", ResourceType: "user",
-			ResourceID: string(user), Result: audit.ResultSuccess, Reason: reason,
-			References: map[string]string{"last_activity": r.LastActivity.Format(time.RFC3339)},
+			ResourceID: string(user), Result: audit.ResultSuccess, Reason: reason, References: refs,
 		})
 	})
 	if err != nil {
 		return fmt.Errorf("erase profile of %s: %w", user, err)
 	}
+	s.deletePhotos(ctx, done.photos)
 	return nil
 }
 

@@ -2,7 +2,9 @@ package rentalsapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -206,6 +208,51 @@ func (s *Service) PublishPolicy(ctx context.Context, p identity.Principal, polic
 		return auditpg.Append(ctx, tx, audit.Event{
 			ID: s.newID(), OccurredAt: now, Actor: p.Actor(), Action: "policy.published", ResourceType: "rental_policy",
 			ResourceID: policy.Version, Result: audit.ResultSuccess, Reason: reason,
+		})
+	})
+}
+
+// activeTerms reads the rental terms in force; none is a zero value.
+func activeTerms(ctx context.Context, q postgres.Querier) (rentals.Terms, error) {
+	var t rentals.Terms
+	version, err := postgres.ActiveDocument(ctx, q, postgres.DocTerms, &t)
+	if errors.Is(err, postgres.ErrNotFound) {
+		return rentals.Terms{}, nil
+	}
+	if err != nil {
+		return rentals.Terms{}, err
+	}
+	t.Version = version
+	return t, nil
+}
+
+// ActiveTerms reads the rental terms in force, for anyone; ok is false when
+// none are published.
+func (s *Service) ActiveTerms(ctx context.Context) (rentals.Terms, bool, error) {
+	t, err := activeTerms(ctx, s.pool)
+	return t, t.Version != "", err
+}
+
+// PublishTerms stores a new immutable version of the rental terms and puts it
+// in force (D50). Bookings already made keep the version they accepted.
+func (s *Service) PublishTerms(ctx context.Context, p identity.Principal, t rentals.Terms, reason string) error {
+	if err := p.Require(identity.PermPolicyManage); err != nil {
+		return err
+	}
+	if err := t.Validate(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(reason) == "" {
+		return domainerr.Invalid("reason", "required")
+	}
+	return postgres.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+		now := s.now().UTC()
+		if err := postgres.SaveDocument(ctx, tx, postgres.DocTerms, t.Version, t, p.Actor(), now, true); err != nil {
+			return err
+		}
+		return auditpg.Append(ctx, tx, audit.Event{
+			ID: s.newID(), OccurredAt: now, Actor: p.Actor(), Action: "terms.published", ResourceType: "rental_terms",
+			ResourceID: t.Version, Result: audit.ResultSuccess, Reason: reason,
 		})
 	})
 }

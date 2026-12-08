@@ -123,3 +123,23 @@ func TestContactNote(t *testing.T) {
 		t.Fatalf("note on a cancelled booking err = %v", err)
 	}
 }
+
+// D50: once terms are published a booking needs exactly that version.
+func TestAcceptTerms(t *testing.T) {
+	b := mustPlace(t).Booking
+	if err := b.AcceptTerms("", "", now); err != nil || b.TermsVersion != "" {
+		t.Fatalf("no terms in force: %v", err)
+	}
+	if err := b.AcceptTerms("v2", "", now); !errors.Is(err, rentals.ErrTermsNotAccepted) {
+		t.Fatalf("not accepted err = %v", err)
+	}
+	if err := b.AcceptTerms("v2", "v1", now); !errors.Is(err, rentals.ErrTermsOutdated) {
+		t.Fatalf("old version err = %v", err)
+	}
+	if err := b.AcceptTerms("v2", "v2", now); err != nil || b.TermsVersion != "v2" || !b.TermsAcceptedAt.Equal(now) {
+		t.Fatalf("accepted: %v, %s", err, b.TermsVersion)
+	}
+	if err := (rentals.Terms{Version: "v1", Title: "Điều khoản", Body: " "}).Validate(); err == nil {
+		t.Fatal("empty terms accepted")
+	}
+}

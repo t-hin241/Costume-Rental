@@ -1,5 +1,5 @@
 import type {
-  AdminBundle, AdminItem, AdminUser, Asset, AssetAction, AssetHistoryEntry, AssetStatus, AuditEvent, BookingAction, BookingDetail, BookingItem, ContactNote, ItemAction,
+  AdminBundle, AdminItem, AdminUser, Asset, AssetAction, AssetHistoryEntry, AssetStatus, AuditEvent, BookingAction, BookingDetail, BookingItem, ClosureRequest, ContactNote, RentalTerms, ItemAction,
   BookingLine, BookingStatus, BookingSummary, BookingTransition, Campaign, Category, Condition, FeeAssessment, FinanceRefund, Image, LegMode,
   Modification, ModificationAction, Money, OfferingCard, OfferingDetail, PaymentMethod, PaymentOption, PaymentSession, PaymentState, PermissionMatrix, PolicyDocument, RentalPackage, Role, StoreInfo, SupportRequest, Bucket, Variant,
 } from '../lib/api/types';
@@ -79,6 +79,8 @@ export interface MockBooking {
   requesters?: Record<string, { id: string; name: string }>;
   /** Staff notes on reaching the customer, oldest first. */
   contact_notes: ContactNote[];
+  terms_version?: string | null;
+  terms_accepted_at?: string | null;
 }
 
 export interface MockPaymentSession extends PaymentSession {
@@ -89,6 +91,10 @@ export interface MockPaymentSession extends PaymentSession {
 }
 
 export interface MockDb {
+  /** Rental terms published in this session (D50); none at first. */
+  terms?: RentalTerms;
+  /** Closure requests by user id (D50). */
+  closures?: Record<string, ClosureRequest>;
   users: MockUser[];
   categories: Omit<Category, 'offering_count'>[];
   packages: RentalPackage[];
@@ -549,6 +555,8 @@ export function detailOf(b: MockBooking, can: (p: string) => boolean, own: boole
       return { ...i, actions, allocation_id: actions.length > 0 ? i.allocation_id : null };
     }),
     contact_notes: can('booking.read_all') ? [...(b.contact_notes ?? [])].reverse() : [],
+    terms_version: b.terms_version ?? null,
+    terms_accepted_at: b.terms_accepted_at ?? null,
     // The mock keeps no courier deliveries, so no booking can carry a delivery complaint.
     complaints: [],
     transitions: [...b.transitions].reverse(),

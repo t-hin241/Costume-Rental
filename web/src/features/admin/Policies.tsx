@@ -3,7 +3,7 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 import { Icon } from '../../components/Icon';
 import { Modal, QueryState, useAction } from '../../components/feedback';
 import { Button, Card, Field, FormError, Input, Notice, PageHeader, Select, Skeleton, Textarea } from '../../components/ui';
-import { adminApi } from '../../lib/api/endpoints';
+import { adminApi, storeApi } from '../../lib/api/endpoints';
 import type { FundsRequirement, PolicyDocument, ReservationTreatment } from '../../lib/api/types';
 import { formatDateTime } from '../../lib/format';
 import { fundsRequirement } from '../../lib/labels';
@@ -16,7 +16,53 @@ export default function Policies() {
       <QueryState query={policy} skeleton={<Skeleton height={480} />}>
         {(p) => <Editor key={p.version} active={p} />}
       </QueryState>
+      <TermsEditor />
     </>
+  );
+}
+
+/**
+ * Decision D50: the rental terms customers accept when booking. The text
+ * comes from the owner and their legal adviser; each publication is a new
+ * version and bookings keep the version they accepted.
+ */
+function TermsEditor() {
+  const current = useQuery({ queryKey: ['rental-terms'], queryFn: storeApi.terms });
+  const [draft, setDraft] = useState<{ version: string; title: string; body: string; reason: string } | null>(null);
+  const publish = useAction(() => adminApi.publishTerms({ ...draft!, version: draft!.version.trim(), reason: draft!.reason.trim() }), {
+    inline: true, success: 'Đã đăng điều khoản thuê mới.', invalidate: [['rental-terms']], onSuccess: () => setDraft(null),
+  });
+  const submit = (e: FormEvent) => { e.preventDefault(); publish.mutate(undefined); };
+  const t = current.data?.terms;
+  return (
+    <div style={{ marginTop: 24 }}>
+      <Card title="Điều khoản thuê">
+        <div className="stack">
+          {t
+            ? <p className="small">Đang áp dụng: <strong>{t.title}</strong> (bản {t.version}). Khách phải đồng ý bản này khi đặt đơn.</p>
+            : <Notice tone="info">Chưa đăng điều khoản. Khách đặt đơn chỉ cần đồng ý chính sách thuê.</Notice>}
+          {!draft && (
+            <div><Button variant="outline" onClick={() => setDraft({ version: '', title: t?.title ?? 'Điều khoản thuê', body: t?.body ?? '', reason: '' })}>Đăng phiên bản mới</Button></div>
+          )}
+          {draft && (
+            <form className="stack" onSubmit={submit}>
+              <Notice tone="warning">Văn bản do chủ cửa hàng hoặc tư vấn pháp lý soạn. Đăng xong không sửa được, chỉ đăng bản mới.</Notice>
+              <Field label="Phiên bản" required hint="Ví dụ 2026-12. Không trùng bản đã đăng.">
+                <Input value={draft.version} maxLength={64} required onChange={(e) => setDraft({ ...draft, version: e.target.value })} />
+              </Field>
+              <Field label="Tiêu đề" required><Input value={draft.title} maxLength={200} required onChange={(e) => setDraft({ ...draft, title: e.target.value })} /></Field>
+              <Field label="Nội dung" required><Textarea rows={14} value={draft.body} required onChange={(e) => setDraft({ ...draft, body: e.target.value })} /></Field>
+              <Field label="Lý do" required hint="Lưu vào lịch sử thao tác."><Input value={draft.reason} maxLength={500} required onChange={(e) => setDraft({ ...draft, reason: e.target.value })} /></Field>
+              <FormError error={publish.error} />
+              <div className="action-bar">
+                <Button variant="ghost" onClick={() => setDraft(null)}>Hủy</Button>
+                <Button type="submit" loading={publish.isPending} disabled={!draft.version.trim() || !draft.body.trim() || !draft.reason.trim()}>Đăng</Button>
+              </div>
+            </form>
+          )}
+        </div>
+      </Card>
+    </div>
   );
 }
 
