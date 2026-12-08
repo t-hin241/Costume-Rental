@@ -278,6 +278,30 @@ func VariantIDByRef(ctx context.Context, q postgres.Querier, ref string) (catalo
 	return id, nil
 }
 
+// OfferingSlugs returns the public slug of each offering, so a booking line
+// can link to the options a change may choose from.
+func OfferingSlugs(ctx context.Context, q postgres.Querier, ids []string) (map[string]string, error) {
+	rows, err := q.Query(ctx, `
+		SELECT id, slug FROM catalog_items WHERE id = ANY($1)
+		UNION ALL SELECT id, slug FROM bundles WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("offering slugs: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, slug string
+		if err := rows.Scan(&id, &slug); err != nil {
+			return nil, fmt.Errorf("offering slugs: %w", err)
+		}
+		out[id] = slug
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("offering slugs: %w", err)
+	}
+	return out, nil
+}
+
 // OfferingImages returns the first image of each offering, for booking lists.
 func OfferingImages(ctx context.Context, q postgres.Querier, ids []string) (map[string]catalog.Image, error) {
 	rows, err := q.Query(ctx, `

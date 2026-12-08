@@ -1,7 +1,7 @@
 import type {
   AdminBundle, AdminItem, AdminUser, Asset, AssetAction, AssetHistoryEntry, AssetStatus, AuditEvent, BookingAction, BookingDetail, BookingItem,
   BookingLine, BookingStatus, BookingSummary, BookingTransition, Campaign, Category, Condition, FeeAssessment, FinanceRefund, Image, LegMode,
-  Money, OfferingCard, OfferingDetail, PaymentMethod, PaymentOption, PaymentSession, PaymentState, PermissionMatrix, PolicyDocument, RentalPackage, Role, StoreInfo, SupportRequest, Bucket, Variant,
+  Modification, ModificationAction, Money, OfferingCard, OfferingDetail, PaymentMethod, PaymentOption, PaymentSession, PaymentState, PermissionMatrix, PolicyDocument, RentalPackage, Role, StoreInfo, SupportRequest, Bucket, Variant,
 } from '../lib/api/types';
 import { businessToday } from '../lib/format';
 import { art } from './art';
@@ -73,6 +73,10 @@ export interface MockBooking {
   refunds: FinanceRefund[];
   fees: Omit<FeeAssessment, 'actions'>[];
   settled: boolean;
+  /** Change requests, newest first; actions are worked out per reader. */
+  modifications: Omit<Modification, 'actions' | 'requested_by'>[];
+  /** Who asked for each change, by modification id. */
+  requesters?: Record<string, { id: string; name: string }>;
 }
 
 export interface MockPaymentSession extends PaymentSession {
@@ -243,14 +247,15 @@ function seed(): MockDb {
     const b: MockBooking = {
       id: `b-${code}`, code, outbound: 'STORE', return: 'STORE', package_label: pkg.label, hold_expires_at: null, created_at: iso(createdAt), handed_over_at: null, returned_at: null,
       pickup_at: iso(pickup), earliest_pickup_at: iso(pickup), due_at: iso(pickup + pkg.duration_hours * hour),
-      lines: [{ id: 'L1', kind: 'ITEM', name: it.name, image: it.images[0] ?? null, selection: `Size ${variant.size}`, quantity: 1, list_rent: vnd(rent), discount: vnd(0), rent: vnd(rent), security: vnd(deposit) }],
+      lines: [{ id: 'L1', kind: 'ITEM', offering_id: it.id, slug: it.slug, choice: { variant_id: variant.id, selections: {} }, name: it.name, image: it.images[0] ?? null,
+        selection: `Size ${variant.size}`, quantity: 1, list_rent: vnd(rent), discount: vnd(0), rent: vnd(rent), security: vnd(deposit) }],
       items: [{ asset_id: asset.id, asset_code: asset.code, asset_status: asset.status, line_id: 'L1', name: it.name, variant_label: `${variant.size} · ${variant.color}`, state: 'ALLOCATED', preexisting_issues: '', returned_at: null, conditions: [], inspection_notes: '' }],
       transitions: [{ action: 'booking.create', to: 'PENDING_CONFIRMATION', at: iso(createdAt), actor: 'Khách hàng', note: '' }],
       charges: [
         { id: `${code}-rent`, kind: 'RENT', amount: rent, reversed: false, reason: '' },
         { id: `${code}-sec`, kind: 'SECURITY_DEPOSIT', amount: deposit, reversed: false, reason: '' },
       ],
-      payments: [], refunds: [], fees: [], settled: false, ...over,
+      payments: [], refunds: [], fees: [], settled: false, modifications: [], ...over,
     };
     const paidAt = iso(Math.min(pickup - 60 * hour, now - 2 * hour));
     if (over.status !== 'PENDING_CONFIRMATION' && over.status !== 'EXPIRED') b.payments.push({ id: `${code}-p1`, method: 'BANK_TRANSFER', amount: reservation, bucket: 'RESERVATION', at: paidAt });
@@ -326,7 +331,7 @@ function seed(): MockDb {
 }
 
 // sessionStorage keeps the mock's state across reloads while developing.
-const storageKey = 'webee.mock.db.v2';
+const storageKey = 'webee.mock.db.v3'; // v3: bookings carry their change requests
 
 function load(): MockDb {
   try {
@@ -494,7 +499,33 @@ export function actionsFor(b: MockBooking, can: (p: string) => boolean, own: boo
   add('no_show', preHandover && pastNoShow && can('booking.cancel_any'));
   const cutoff = new Date(b.pickup_at).getTime() - db.policy.booking.reschedule_cutoff_hours * hour;
   add('reschedule', ['PENDING_CONFIRMATION', 'CONFIRMED'].includes(b.status) && (can('booking.reschedule_any') || (own && can('booking.reschedule_own') && Date.now() < cutoff)));
+  const mayModify = !openModification(b) && (can('booking.modify_any') || (own && can('booking.modify_own')));
+  const before = own && !can('booking.modify_any') ? ['PENDING_CONFIRMATION', 'CONFIRMED'] : ['PENDING_CONFIRMATION', 'CONFIRMED', 'PREPARING'];
+  add('modify', mayModify && before.includes(b.status));
+  add('extend', mayModify && b.status === 'RENTED');
   return out;
+}
+
+export const openModification = (b: MockBooking) => b.modifications.find((m) => ['REQUESTED', 'QUOTED', 'AWAITING_PAYMENT'].includes(m.status));
+
+/** The mock's version of the backend's modification actions. */
+export function modificationView(b: MockBooking, m: MockBooking['modifications'][number], can: (p: string) => boolean, own: boolean): Modification {
+  const out: ModificationAction[] = [];
+  const staff = can('booking.modify_any');
+  const mayModify = staff || (own && can('booking.modify_own'));
+  const isOpen = openModification(b)?.id === m.id;
+  const live = m.hold_expires_at !== null && Date.now() < new Date(m.hold_expires_at).getTime();
+  const covered = m.paid.amount >= m.required_payment.amount;
+  const selfWindow = b.status !== 'RENTED' && Date.now() < new Date(b.pickup_at).getTime() - db.policy.modification.self_service_cutoff_hours * hour;
+  if (mayModify && isOpen) {
+    if (m.status === 'REQUESTED' && (staff || selfWindow)) out.push('quote');
+    if (m.status !== 'REQUESTED' && live && !covered && can('payment.record')) out.push('record_payment');
+    if (m.status !== 'REQUESTED' && live && covered) out.push('confirm');
+    out.push(staff ? 'reject' : 'cancel');
+  }
+  const asker = b.requesters?.[m.id];
+  const requested_by = own ? (asker?.id === b.customer_id ? 'Bạn' : 'Cửa hàng') : (asker?.name ?? 'Cửa hàng');
+  return { ...m, requested_by, actions: out };
 }
 
 export function detailOf(b: MockBooking, can: (p: string) => boolean, own: boolean): BookingDetail {
@@ -519,6 +550,10 @@ export function detailOf(b: MockBooking, can: (p: string) => boolean, own: boole
     })),
     actions: actionsFor(b, can, own),
     payment_options: paymentOptions(b, own),
+    modification: (() => {
+      const m = openModification(b);
+      return m ? modificationView(b, m, can, own) : null;
+    })(),
   };
 }
 

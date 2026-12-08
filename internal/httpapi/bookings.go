@@ -83,16 +83,21 @@ func summaryOf(v rentalsapp.Summary) bookingSummary {
 }
 
 type bookingLine struct {
-	ID        rentals.LineID       `json:"id"`
-	Kind      catalog.OfferingKind `json:"kind"`
-	Name      string               `json:"name"`
-	Image     *imageDTO            `json:"image"`
-	Selection string               `json:"selection"`
-	Quantity  int                  `json:"quantity"`
-	ListRent  moneyDTO             `json:"list_rent"`
-	Discount  moneyDTO             `json:"discount"`
-	Rent      moneyDTO             `json:"rent"`
-	Security  moneyDTO             `json:"security"`
+	ID   rentals.LineID       `json:"id"`
+	Kind catalog.OfferingKind `json:"kind"`
+	// OfferingID and Slug lead to the catalog entry whose sizes and options a
+	// change may choose; Choice is what the line holds now.
+	OfferingID string     `json:"offering_id"`
+	Slug       string     `json:"slug"`
+	Choice     lineChoice `json:"choice"`
+	Name       string     `json:"name"`
+	Image      *imageDTO  `json:"image"`
+	Selection  string     `json:"selection"`
+	Quantity   int        `json:"quantity"`
+	ListRent   moneyDTO   `json:"list_rent"`
+	Discount   moneyDTO   `json:"discount"`
+	Rent       moneyDTO   `json:"rent"`
+	Security   moneyDTO   `json:"security"`
 }
 
 func variantLabel(v catalogpg.VariantInfo) string {
@@ -125,6 +130,25 @@ func lineLabel(l rentals.Line, variants map[catalog.VariantID]catalogpg.VariantI
 		return fmt.Sprintf("%s (%s)", l.OfferingName, variantLabel(variants[l.Components[0].VariantID]))
 	}
 	return l.OfferingName
+}
+
+// lineChoice is a line's current variant (item) or component variants by
+// key (bundle), in the shape a change request sends them back.
+type lineChoice struct {
+	VariantID  catalog.VariantID            `json:"variant_id"`
+	Selections map[string]catalog.VariantID `json:"selections"`
+}
+
+func choiceOf(l rentals.Line) lineChoice {
+	out := lineChoice{Selections: map[string]catalog.VariantID{}}
+	if l.Kind == catalog.KindItem && len(l.Components) == 1 {
+		out.VariantID = l.Components[0].VariantID
+		return out
+	}
+	for _, c := range l.Components {
+		out.Selections[c.Key] = c.VariantID
+	}
+	return out
 }
 
 type bookingItem struct {
@@ -279,14 +303,23 @@ type bookingDetail struct {
 	Fees           []feeDTO                `json:"fees"`
 	Actions        []rentals.BookingAction `json:"actions"`
 	PaymentOptions []any                   `json:"payment_options"`
+	// Modification is the change waiting for a decision, if any.
+	Modification *modificationDTO `json:"modification"`
 }
 
 func detailOf(d rentalsapp.Detail) bookingDetail {
 	b := d.Booking
+	var mod *modificationDTO
+	if d.Modification != nil {
+		v := modificationOf(*d.Modification)
+		mod = &v
+	}
 	return bookingDetail{
+		Modification:   mod,
 		bookingSummary: summaryOf(d.Summary), HandedOverAt: timePtr(b.HandedOverAt), ReturnedAt: timePtr(b.ReturnedAt), PolicyVersion: b.Policy.Version,
 		Lines: mapped(b.Lines, func(l rentals.Line) bookingLine {
-			return bookingLine{ID: l.ID, Kind: l.Kind, Name: l.OfferingName, Image: imagePtr(d.LineImages[l.ID]), Selection: selection(l, d.Variants), Quantity: l.Quantity,
+			return bookingLine{ID: l.ID, Kind: l.Kind, OfferingID: l.OfferingID, Slug: d.OfferingSlugs[l.OfferingID], Choice: choiceOf(l),
+				Name: l.OfferingName, Image: imagePtr(d.LineImages[l.ID]), Selection: selection(l, d.Variants), Quantity: l.Quantity,
 				ListRent: moneyOf(l.ListRent), Discount: moneyOf(l.Discount), Rent: moneyOf(l.RentAmount), Security: moneyOf(l.DepositAmount)}
 		}),
 		Items: mapped(d.Items, func(i rentalsapp.ItemView) bookingItem {
@@ -640,10 +673,16 @@ func (s *Server) recordPayment(w http.ResponseWriter, r *http.Request, p identit
 		IdempotencyKey string          `json:"idempotency_key"`
 		Method         payments.Method `json:"method"`
 		Portions       []portion       `json:"portions"`
+		// ModificationRef pays the increase of a quoted change of this
+		// booking; covering it confirms the change.
+		ModificationRef rentals.ModificationID `json:"modification_ref"`
 	}
 	withBody(s, w, r, p, func(id rentals.BookingID, in body) error {
 		if len(in.IdempotencyKey) > maxIDLength {
 			return domainerr.Invalid("idempotency_key", "at most 64 characters")
+		}
+		if len(in.ModificationRef) > maxIDLength {
+			return domainerr.Invalid("modification_ref", "invalid id")
 		}
 		portions := make([]payments.Portion, 0, len(in.Portions))
 		for _, pt := range in.Portions {
@@ -654,7 +693,7 @@ func (s *Server) recordPayment(w http.ResponseWriter, r *http.Request, p identit
 			portions = append(portions, payments.Portion{Bucket: pt.Bucket, Amount: m})
 		}
 		_, err := s.svc.Rentals.RecordPayment(r.Context(), p, id, rentalsapp.PaymentInput{
-			IdempotencyKey: in.IdempotencyKey, Method: in.Method, Portions: portions,
+			IdempotencyKey: in.IdempotencyKey, Method: in.Method, Portions: portions, ModificationRef: in.ModificationRef,
 		})
 		return err
 	})

@@ -27,6 +27,10 @@ const (
 	DoCancel           BookingAction = "cancel"
 	DoNoShow           BookingAction = "no_show"
 	DoReschedule       BookingAction = "reschedule"
+	// DoModify: ask to change size, bundle or package before handover.
+	DoModify BookingAction = "modify"
+	// DoExtend: ask to extend a rented booking (a longer package).
+	DoExtend BookingAction = "extend"
 )
 
 // ActionFacts are the money and fee facts the actions depend on.
@@ -78,6 +82,10 @@ func (b *Booking) Actions(p identity.Principal, f ActionFacts, now time.Time) []
 	if scope, err := Authorize(p, ActionReschedule, b); err == nil && free && holdLive &&
 		(b.Status == StatusPendingConfirmation || b.Status == StatusConfirmed) {
 		add(DoReschedule, scope == identity.ScopeAny || now.Before(b.Schedule.PickupAt.Add(-b.Policy.CustomerRescheduleCutoff)))
+	}
+	if scope, err := Authorize(p, ActionModify, b); err == nil && free && b.modifiable(scope, now) == nil {
+		add(DoModify, b.Status != StatusRented)
+		add(DoExtend, b.Status == StatusRented)
 	}
 	return out
 }

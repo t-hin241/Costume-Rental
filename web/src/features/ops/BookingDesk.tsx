@@ -10,10 +10,11 @@ import {
   assessmentStatus, assetStatus, bookingActionLabel, bookingItemState, bookingStatus, bucket, condition, feeKind, paymentMethod, paymentState,
 } from '../../lib/labels';
 import { DeliveryPanel } from '../bookings/delivery';
+import { ChangeDialog, ModificationCard, ModificationHistory } from '../bookings/modification';
 import { BookingLines, BookingStepper, ChargeList, FinanceSummary, HoldCountdown, PaymentRows, RefundRow, TransitionList, scheduleFacts } from '../bookings/parts';
 
 type Dialog =
-  | { kind: 'handover' | 'return' | 'inspect' | 'fee' | 'payment' | 'cancel' | 'no_show' }
+  | { kind: 'handover' | 'return' | 'inspect' | 'fee' | 'payment' | 'cancel' | 'no_show' | 'modify' | 'extend' }
   | { kind: 'lost'; item: BookingItem }
   | { kind: 'fee_decision'; fee: FeeAssessment; action: FeeAction }
   | { kind: 'refund_reject' | 'refund_payout'; refund: FinanceRefund }
@@ -25,7 +26,7 @@ const feeActionLabel: Record<FeeAction, string> = { approve: 'Duyệt', reject: 
 const feeDecision: Record<FeeAction, 'APPROVE' | 'REJECT' | 'WAIVE'> = { approve: 'APPROVE', reject: 'REJECT', waive: 'WAIVE' };
 
 const primaryActions: BookingAction[] = ['confirm', 'start_preparation', 'handover', 'record_return', 'inspect', 'record_payment', 'settle', 'complete'];
-const secondaryActions: BookingAction[] = ['propose_fee', 'no_show', 'cancel'];
+const secondaryActions: BookingAction[] = ['extend', 'modify', 'propose_fee', 'no_show', 'cancel'];
 
 export default function BookingDesk() {
   const { id = '' } = useParams();
@@ -65,6 +66,8 @@ function Desk({ booking }: { booking: BookingDetail }) {
     report_missing: () => undefined,
     confirm_lost: () => undefined,
     reschedule: () => undefined,
+    modify: () => setDialog({ kind: 'modify' }),
+    extend: () => setDialog({ kind: 'extend' }),
   };
   const busy = confirm.isPending || prepare.isPending || settle.isPending || complete.isPending;
   const main = primaryActions.filter(has);
@@ -87,6 +90,8 @@ function Desk({ booking }: { booking: BookingDetail }) {
       <div className="stack">
         <Card><BookingStepper status={booking.status} /></Card>
         {booking.status === 'PENDING_CONFIRMATION' && booking.hold_expires_at && <HoldCountdown expiresAt={booking.hold_expires_at} />}
+
+        {booking.modification && <Card><ModificationCard booking={booking} modification={booking.modification} staff /></Card>}
 
         {(main.length > 0 || other.length > 0) && (
           <Card title="Thao tác">
@@ -141,6 +146,7 @@ function Desk({ booking }: { booking: BookingDetail }) {
               </Card>
             )}
             <Card title="Lịch sử đơn"><TransitionList transitions={booking.transitions} /></Card>
+            <Card title="Các lần thay đổi đơn"><ModificationHistory bookingId={booking.id} /></Card>
           </div>
           <div className="stack">
             <Card title="Lịch thuê"><DefinitionList items={[...scheduleFacts(booking), { label: 'Chính sách áp dụng', value: <span className="mono">{booking.policy_version}</span> }]} /></Card>
@@ -173,6 +179,7 @@ function Desk({ booking }: { booking: BookingDetail }) {
       {dialog?.kind === 'inspect' && <InspectDialog booking={booking} onClose={close} />}
       {dialog?.kind === 'fee' && <FeeDialog booking={booking} onClose={close} />}
       {dialog?.kind === 'payment' && <PaymentDialog booking={booking} onClose={close} />}
+      {(dialog?.kind === 'modify' || dialog?.kind === 'extend') && <ChangeDialog booking={booking} mode={dialog.kind} staff onClose={close} />}
       {(dialog?.kind === 'cancel' || dialog?.kind === 'no_show') && <CancelDialog booking={booking} noShow={dialog.kind === 'no_show'} onClose={close} />}
       {dialog?.kind === 'lost' && <LostDialog booking={booking} item={dialog.item} onClose={close} />}
       {dialog?.kind === 'fee_decision' && <FeeDecisionDialog booking={booking} fee={dialog.fee} action={dialog.action} onClose={close} />}

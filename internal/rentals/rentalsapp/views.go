@@ -89,14 +89,19 @@ type TransitionView struct {
 type Detail struct {
 	Summary
 	// Ledger is nil for a reader with no access to its money.
-	Ledger        *payments.Ledger
-	Variants      map[catalog.VariantID]catalogpg.VariantInfo
-	LineImages    map[rentals.LineID]*catalog.Image
+	Ledger     *payments.Ledger
+	Variants   map[catalog.VariantID]catalogpg.VariantInfo
+	LineImages map[rentals.LineID]*catalog.Image
+	// OfferingSlugs maps each line's offering to its catalog slug, where a
+	// change finds the sizes and options it may pick.
+	OfferingSlugs map[string]string
 	Items         []ItemView
 	Fees          []FeeView
 	RefundActions map[payments.RefundID][]RefundAction
 	Transitions   []TransitionView
 	Actions       []rentals.BookingAction
+	// Modification is the change request waiting for a decision, if any.
+	Modification *ModificationView
 }
 
 func (s *Service) contacts(ctx context.Context, q postgres.Querier, bs []*rentals.Booking) (map[identity.UserID]identity.Contact, error) {
@@ -297,6 +302,9 @@ func (s *Service) View(ctx context.Context, p identity.Principal, id rentals.Boo
 	}
 	d.RefundActions = refundActions(l, p)
 	d.Actions = b.Actions(p, factsOf(l, fees), s.now().UTC())
+	if d.Modification, err = s.openModification(ctx, s.pool, p, scope, b); err != nil {
+		return Detail{}, err
+	}
 	return d, nil
 }
 
@@ -347,6 +355,9 @@ func (s *Service) fillLines(ctx context.Context, d *Detail) error {
 	}
 	images, err := catalogpg.OfferingImages(ctx, s.pool, offerings)
 	if err != nil {
+		return err
+	}
+	if d.OfferingSlugs, err = catalogpg.OfferingSlugs(ctx, s.pool, offerings); err != nil {
 		return err
 	}
 	for _, l := range d.Booking.Lines {

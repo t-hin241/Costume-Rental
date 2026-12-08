@@ -9,6 +9,7 @@ import (
 	"webee_rentor/internal/catalog"
 	"webee_rentor/internal/identity"
 	"webee_rentor/internal/inventory"
+	"webee_rentor/internal/money"
 	"webee_rentor/internal/period"
 	"webee_rentor/internal/rentals"
 )
@@ -232,10 +233,22 @@ func TestExtensionAfterHandover(t *testing.T) {
 	}
 	_, bundle, _ := modCatalog()
 	change := []rentals.LineChange{{LineID: "l1", Quote: quoteBundle(t, bundle, "jacket-m", "pants-l", pkg7)}}
-	if _, _, err := b.RequestModification(rentals.ModificationRequest{ID: "m0", Actor: identity.UserActor(customer), Scope: identity.ScopeOwn, Changes: change, NewPackage: &pkg7, Now: now}); !errors.Is(err, rentals.ErrInvalidTransition) {
-		t.Fatalf("customer changing a rented booking err = %v", err)
-	}
 	sizeSwap := []rentals.LineChange{{LineID: "l1", Quote: quoteBundle(t, bundle, "jacket-l", "pants-l", pkg3)}}
+	// The customer may ask for an extension (owner decision T01-T1) but
+	// nothing else, and only staff price it.
+	if _, _, err := b.RequestModification(rentals.ModificationRequest{ID: "m0", Actor: identity.UserActor(customer), Scope: identity.ScopeOwn, Changes: sizeSwap, Now: now}); !errors.Is(err, rentals.ErrAfterHandover) {
+		t.Fatalf("customer size change after handover err = %v", err)
+	}
+	cm, _, err := b.RequestModification(rentals.ModificationRequest{ID: "m0", Actor: identity.UserActor(customer), Scope: identity.ScopeOwn, Changes: change, NewPackage: &pkg7, Now: now})
+	if err != nil {
+		t.Fatalf("customer asking for an extension: %v", err)
+	}
+	if err := quote(cm, b, identity.ScopeOwn, rentals.InventoryView{Assets: modAssets(), Allocations: own}, now); !errors.Is(err, rentals.ErrSelfServiceClosed) {
+		t.Fatalf("customer pricing their extension err = %v", err)
+	}
+	if _, err := cm.Cancel(b, identity.UserActor(customer), "đổi ý", now); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := b.RequestModification(rentals.ModificationRequest{ID: "m0", Actor: staff, Scope: identity.ScopeAny, Changes: sizeSwap, Now: now}); !errors.Is(err, rentals.ErrAfterHandover) {
 		t.Fatalf("size change after handover err = %v", err)
 	}
@@ -405,5 +418,87 @@ func TestOtherCustomerCannotModify(t *testing.T) {
 	owner, _ := identity.NewPrincipal(customer, []identity.Role{identity.RoleCustomer}, identity.ReferencePermissionMatrix())
 	if s, err := rentals.Authorize(owner, rentals.ActionModify, b); err != nil || s != identity.ScopeOwn {
 		t.Fatalf("owner = %v, %v", s, err)
+	}
+}
+
+func bookingActs(b *rentals.Booking, p identity.Principal, at time.Time) []rentals.BookingAction {
+	return b.Actions(p, rentals.ActionFacts{}, at)
+}
+
+// The actions offered for a change follow the same rules as the methods:
+// customers price their own change only inside the self-service window, only
+// staff take money or reject, and a change is confirmed once its increase is
+// covered and its hold is live.
+func TestModificationActions(t *testing.T) {
+	owner := principal(t, customer, identity.RoleCustomer)
+	other := principal(t, "cust-b", identity.RoleCustomer)
+	desk := principal(t, "staff1", identity.RoleRentalStaff)
+	finance := principal(t, "fin1", identity.RoleFinance)
+
+	f := placedForModification(t)
+	b := f.booking
+	if _, err := b.Confirm(system, funds(60_000, 0, 60_000), now); err != nil {
+		t.Fatal(err)
+	}
+	if acts := bookingActs(b, owner, now); !slices.Contains(acts, rentals.DoModify) || slices.Contains(acts, rentals.DoExtend) {
+		t.Fatalf("owner booking actions = %v", acts)
+	}
+	if acts := bookingActs(b, other, now); slices.Contains(acts, rentals.DoModify) {
+		t.Fatalf("another customer may not modify: %v", acts)
+	}
+	if acts := bookingActs(b, finance, now); slices.Contains(acts, rentals.DoModify) {
+		t.Fatalf("finance may not modify: %v", acts)
+	}
+
+	_, _, deluxe := modCatalog()
+	m := request(t, b, identity.ScopeOwn, []rentals.LineChange{{LineID: "l1", Quote: quoteBundle(t, deluxe, "jacket-m", "pants-l", pkg3)}}, nil)
+	if acts := bookingActs(b, owner, now); slices.Contains(acts, rentals.DoModify) {
+		t.Fatalf("an open change blocks another: %v", acts)
+	}
+	zero := vnd(0)
+	want := func(p identity.Principal, paid money.Money, at time.Time, expect ...rentals.ModificationAction) {
+		t.Helper()
+		if got := m.Actions(b, p, paid, at); !slices.Equal(got, expect) {
+			t.Errorf("actions for %v at %s = %v, want %v", p.Roles, at, got, expect)
+		}
+	}
+	late := b.Schedule.PickupAt.Add(-23 * time.Hour)
+	want(owner, zero, now, rentals.ModDoQuote, rentals.ModDoCancel)
+	want(owner, zero, late, rentals.ModDoCancel)
+	want(desk, zero, late, rentals.ModDoQuote, rentals.ModDoReject)
+	want(other, zero, now)
+	want(finance, zero, now)
+
+	if err := quote(m, b, identity.ScopeOwn, f.view(), now); err != nil {
+		t.Fatal(err)
+	}
+	if m.Status != rentals.ModAwaitingPayment {
+		t.Fatalf("status = %s", m.Status)
+	}
+	want(owner, zero, now, rentals.ModDoCancel)
+	want(desk, zero, now, rentals.ModDoRecordPayment, rentals.ModDoReject)
+	want(finance, zero, now) // finance takes money but cannot modify bookings
+	want(desk, m.RequiredPayment, now, rentals.ModDoConfirm, rentals.ModDoReject)
+	want(owner, m.RequiredPayment, now, rentals.ModDoConfirm, rentals.ModDoCancel)
+	want(desk, m.RequiredPayment, *m.HoldExpiresAt, rentals.ModDoReject)
+}
+
+// A customer asks for an extension of a rented booking; staff price it.
+func TestRentedBookingOffersAnExtension(t *testing.T) {
+	b, _ := handedOver(t)
+	owner := principal(t, customer, identity.RoleCustomer)
+	desk := principal(t, "staff1", identity.RoleRentalStaff)
+	for _, p := range []identity.Principal{owner, desk} {
+		if acts := bookingActs(b, p, now); !slices.Contains(acts, rentals.DoExtend) || slices.Contains(acts, rentals.DoModify) {
+			t.Fatalf("%v booking actions = %v", p.Roles, acts)
+		}
+	}
+	_, bundle, _ := modCatalog()
+	m := request(t, b, identity.ScopeOwn, []rentals.LineChange{{LineID: "l1", Quote: quoteBundle(t, bundle, "jacket-m", "pants-l", pkg7)}}, &pkg7)
+	if got := m.Actions(b, owner, vnd(0), now); !slices.Equal(got, []rentals.ModificationAction{rentals.ModDoCancel}) {
+		t.Fatalf("owner actions = %v", got)
+	}
+	if got := m.Actions(b, desk, vnd(0), now); !slices.Equal(got, []rentals.ModificationAction{rentals.ModDoQuote, rentals.ModDoReject}) {
+		t.Fatalf("staff actions = %v", got)
 	}
 }
