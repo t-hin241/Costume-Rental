@@ -30,9 +30,12 @@ type Version int
 
 // Unique indexes a write may hit.
 const (
-	openLegIndex  = "delivery_tasks_one_open_leg"
-	followUpIndex = "delivery_tasks_one_follow_up"
-	shipmentIndex = "delivery_tasks_shipment"
+	openLegIndex = "delivery_tasks_one_open_leg"
+	// openComplaintLegIndex: one replacement and one collection in progress
+	// per complaint.
+	openComplaintLegIndex = "delivery_tasks_one_open_complaint_leg"
+	followUpIndex         = "delivery_tasks_one_follow_up"
+	shipmentIndex         = "delivery_tasks_shipment"
 )
 
 // ErrLegInProgress means the leg already has a shipment in progress.
@@ -42,7 +45,7 @@ const taskColumns = `id, booking_id, customer_id, direction, status, progress, s
 	client_reference, provider_shipment_code, service_code, from_address, to_address, window_from, window_until,
 	expected_at, picked_up_at, delivered_at, received_at, parcel, currency, customer_fee, carrier_fee_estimated,
 	carrier_fee_final, failure_code, failure_reason, created_at, gave_up_at, gave_up_attempt, follow_up,
-	closed_by_kind, closed_by_id, closed_reason, replaces, replaced_by, version`
+	closed_by_kind, closed_by_id, closed_reason, replaces, replaced_by, version, coalesce(complaint_id, '')`
 
 // SaveTask inserts (v == 0) or updates the task with its attempts and new
 // events, and returns the new version.
@@ -75,9 +78,9 @@ func SaveTask(ctx context.Context, q postgres.Querier, t *delivery.Task, v Versi
 				client_reference, provider_shipment_code, service_code, from_address, to_address, window_from, window_until,
 				expected_at, picked_up_at, delivered_at, received_at, parcel, currency, customer_fee, carrier_fee_estimated,
 				carrier_fee_final, failure_code, failure_reason, created_at, gave_up_at, gave_up_attempt, follow_up,
-				closed_by_kind, closed_by_id, closed_reason, replaces, replaced_by, updated_at, version)
+				closed_by_kind, closed_by_id, closed_reason, replaces, replaced_by, updated_at, version, complaint_id)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23,
-				$24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, 1)`, args...)
+				$24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, 1, $37)`, append(args, nonEmpty(t.ComplaintRef))...)
 	} else {
 		var tag interface{ RowsAffected() int64 }
 		tag, err = q.Exec(ctx, `
@@ -96,7 +99,7 @@ func SaveTask(ctx context.Context, q postgres.Querier, t *delivery.Task, v Versi
 		}
 	}
 	switch {
-	case postgres.IsUniqueViolation(err, openLegIndex):
+	case postgres.IsUniqueViolation(err, openLegIndex), postgres.IsUniqueViolation(err, openComplaintLegIndex):
 		return 0, fmt.Errorf("booking %s %s: %w", t.BookingRef, t.Direction, ErrLegInProgress)
 	case postgres.IsUniqueViolation(err, followUpIndex):
 		return 0, fmt.Errorf("task %s follow-up: %w", t.Replaces, postgres.ErrDuplicate)
@@ -253,7 +256,7 @@ func scanTask(row pgx.Row) (*delivery.Task, Version, error) {
 		&t.ClientReference, &shipment, &t.ServiceCode, &from, &to, &start, &end,
 		&t.ExpectedAt, &t.PickedUpAt, &t.DeliveredAt, &t.ReceivedAt, &parcel, &currency, &fee, &estimated,
 		&final, &t.FailureCode, &t.FailureReason, &t.CreatedAt, &t.GaveUpAt, &t.GaveUpAttempt, &followUp,
-		&closedKind, &closedID, &t.ClosedReason, &replaces, &replacedBy, &v)
+		&closedKind, &closedID, &t.ClosedReason, &replaces, &replacedBy, &v, &t.ComplaintRef)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, 0, err
 	}

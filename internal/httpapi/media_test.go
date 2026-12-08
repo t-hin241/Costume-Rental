@@ -29,15 +29,18 @@ func pngImage(t *testing.T) string {
 	return b.String()
 }
 
+// stored lists the public images; the private evidence folder is not one.
 func (a *api) stored() []string {
 	a.t.Helper()
 	entries, err := os.ReadDir(a.mediaDir)
 	if err != nil {
 		a.t.Fatal(err)
 	}
-	out := make([]string, len(entries))
-	for i, e := range entries {
-		out[i] = e.Name()
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			out = append(out, e.Name())
+		}
 	}
 	return out
 }

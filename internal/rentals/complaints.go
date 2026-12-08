@@ -39,6 +39,9 @@ const (
 	ComplaintRefunded ComplaintStatus = "RESOLVED_REFUND"
 )
 
+// MaxComplaintEvidence is how many photos one complaint may carry (T04).
+const MaxComplaintEvidence = 5
+
 var (
 	ErrComplaintWindowClosed = domainerr.New(domainerr.KindInvalidState, "rentals.complaint_window_closed", "the delivery complaint window has ended")
 	ErrComplaintNotAllowed   = domainerr.New(domainerr.KindInvalid, "rentals.complaint_not_allowed", "delivery complaints apply to delivered courier bookings only")
@@ -100,14 +103,8 @@ func (b *Booking) RaiseDeliveryComplaint(existing []DeliveryComplaint, req Compl
 	if !req.Actor.IsUser() {
 		return nil, Transition{}, ErrActorRequired
 	}
-	if err := b.requireStatus(ActionComplain, StatusRented); err != nil {
+	if err := b.complaintWindow(req.Now); err != nil {
 		return nil, Transition{}, err
-	}
-	if b.Fulfillment.Outbound.orStore() != LegCourier || b.Fulfillment.DeliveredAt == nil || b.Fulfillment.CollectedAtStore {
-		return nil, Transition{}, fmt.Errorf("booking %s: %w", b.ID, ErrComplaintNotAllowed)
-	}
-	if !req.Now.Before(b.Fulfillment.DeliveredAt.Add(b.Policy.Delivery.ComplaintWindow)) {
-		return nil, Transition{}, fmt.Errorf("booking %s: %w", b.ID, ErrComplaintWindowClosed)
 	}
 	switch req.Kind {
 	case ComplaintMissingItem:
@@ -117,6 +114,19 @@ func (b *Booking) RaiseDeliveryComplaint(existing []DeliveryComplaint, req Compl
 		}
 	default:
 		return nil, Transition{}, domainerr.Invalid("kind", "unknown complaint kind")
+	}
+	if len(req.Evidence) > MaxComplaintEvidence {
+		return nil, Transition{}, domainerr.Invalid("evidence", fmt.Sprintf("at most %d photos", MaxComplaintEvidence))
+	}
+	for i, e := range req.Evidence {
+		if strings.TrimSpace(e) == "" || slices.Contains(req.Evidence[:i], e) {
+			return nil, Transition{}, domainerr.Invalid("evidence", "each photo once")
+		}
+	}
+	for i, a := range req.Assets {
+		if slices.Contains(req.Assets[:i], a) {
+			return nil, Transition{}, domainerr.Invalid("assets", "each item once")
+		}
 	}
 	if req.ID == "" || strings.TrimSpace(req.Description) == "" || len(req.Assets) == 0 {
 		return nil, Transition{}, domainerr.Invalid("complaint", "id, description and affected items are required")
@@ -136,6 +146,120 @@ func (b *Booking) RaiseDeliveryComplaint(existing []DeliveryComplaint, req Compl
 		Evidence: slices.Clone(req.Evidence), RaisedBy: req.Actor, RaisedAt: req.Now.UTC(), Status: ComplaintOpen,
 	}
 	return c, b.complaintTransition(c, req.Actor, req.Now, "raised"), nil
+}
+
+// complaintWindow checks the booking takes delivery complaints now: rented,
+// delivered by courier (not collected at the counter), within the window.
+func (b *Booking) complaintWindow(now time.Time) error {
+	if err := b.requireStatus(ActionComplain, StatusRented); err != nil {
+		return err
+	}
+	if b.Fulfillment.Outbound.orStore() != LegCourier || b.Fulfillment.DeliveredAt == nil || b.Fulfillment.CollectedAtStore {
+		return fmt.Errorf("booking %s: %w", b.ID, ErrComplaintNotAllowed)
+	}
+	if !now.Before(b.Fulfillment.DeliveredAt.Add(b.Policy.Delivery.ComplaintWindow)) {
+		return fmt.Errorf("booking %s: %w", b.ID, ErrComplaintWindowClosed)
+	}
+	return nil
+}
+
+// ComplaintAction names what a user can do with a complaint now.
+type ComplaintAction string
+
+const (
+	ComplaintDoAccept  ComplaintAction = "accept"
+	ComplaintDoReject  ComplaintAction = "reject"
+	ComplaintDoReplace ComplaintAction = "replace"
+	ComplaintDoRefund  ComplaintAction = "refund"
+)
+
+// Actions lists what p may do with the complaint now. Staff choose the
+// remedy (T04): a replacement while the rental still runs, or a refund.
+func (c *DeliveryComplaint) Actions(b *Booking, p identity.Principal, now time.Time) []ComplaintAction {
+	if !p.Can(identity.PermDeliveryManage) || c.BookingID != b.ID {
+		return nil
+	}
+	switch c.Status {
+	case ComplaintOpen:
+		if b.Status == StatusRented {
+			return []ComplaintAction{ComplaintDoAccept, ComplaintDoReject}
+		}
+	case ComplaintAccepted:
+		var out []ComplaintAction
+		if b.Status == StatusRented && now.Before(b.Schedule.DueAt) {
+			out = append(out, ComplaintDoReplace)
+		}
+		if slices.ContainsFunc(c.Assets, func(a inventory.AssetID) bool { return !b.credited(a) }) {
+			out = append(out, ComplaintDoRefund)
+		}
+		return out
+	}
+	return nil
+}
+
+// NeedsCollection reports whether accepting the complaint sends a courier
+// to collect the affected items (T04): wrong or damaged items come back at
+// once; a missing item was never received.
+func (c *DeliveryComplaint) NeedsCollection() bool { return c.Kind != ComplaintMissingItem }
+
+// RecordCollectionPickup records the courier collecting the wrong or damaged
+// items of an accepted complaint. It is not the booking's return: the other
+// items stay with the customer.
+func (c *DeliveryComplaint) RecordCollectionPickup(b *Booking, actor identity.Actor, at time.Time) (Transition, error) {
+	if err := c.collecting(b, actor); err != nil {
+		return Transition{}, err
+	}
+	var picked []inventory.AssetID
+	for _, a := range c.Assets {
+		it, _ := b.Item(a)
+		if it.ReturnedAt == nil && !it.Resolved() {
+			it.ReturnedAt = ptr(at)
+			picked = append(picked, a)
+		}
+	}
+	if len(picked) == 0 {
+		return Transition{}, fmt.Errorf("complaint %s: nothing left to collect: %w", c.ID, ErrAssetMismatch)
+	}
+	return b.complaintTransition(c, actor, at, "collected by courier: "+strings.Join(assetStrings(picked), ",")), nil
+}
+
+// RecordCollectionReceived records the collected items back in the store and
+// returns them for inspection. When nothing else is out the booking moves to
+// return inspection, as with any last item back.
+func (c *DeliveryComplaint) RecordCollectionReceived(b *Booking, actor identity.Actor, at time.Time) ([]inventory.AssetID, Transition, error) {
+	if err := c.collecting(b, actor); err != nil {
+		return nil, Transition{}, err
+	}
+	var back []inventory.AssetID
+	for _, a := range c.Assets {
+		it, _ := b.Item(a)
+		if it.ReturnedAt != nil && !it.Resolved() {
+			it.ReceivedAt = ptr(at)
+			back = append(back, a)
+		}
+	}
+	if len(back) == 0 {
+		return nil, Transition{}, fmt.Errorf("complaint %s: nothing collected to receive: %w", c.ID, ErrAssetMismatch)
+	}
+	return back, b.afterItemResolved(ActionComplain, actor, at, fmt.Sprintf("complaint %s items back in store: %s", c.ID, strings.Join(assetStrings(back), ","))), nil
+}
+
+func (c *DeliveryComplaint) collecting(b *Booking, actor identity.Actor) error {
+	if !actor.Valid() {
+		return ErrActorRequired
+	}
+	if err := b.requireStatus(ActionComplain, StatusRented); err != nil {
+		return err
+	}
+	if c.BookingID != b.ID || !c.NeedsCollection() || (c.Status != ComplaintAccepted && c.Status != ComplaintReplaced && c.Status != ComplaintRefunded) {
+		return fmt.Errorf("complaint %s from %s: %w", c.ID, c.Status, ErrInvalidTransition)
+	}
+	for _, a := range c.Assets {
+		if _, err := b.Item(a); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Reject closes a complaint staff found unfounded or caused by the customer.

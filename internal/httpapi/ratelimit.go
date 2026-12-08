@@ -29,31 +29,35 @@ type RateLimits struct {
 	MFAPerUser           ratelimit.Rate // setup, confirm and disable while signed in
 	QuotePerIP           ratelimit.Rate // public availability checks and quotes
 	ImageUploadPerUser   ratelimit.Rate // product images, which fill the disk
+	// EvidenceUploadPerUser: complaint photos; customers may upload them.
+	EvidenceUploadPerUser ratelimit.Rate
 }
 
 // DefaultRateLimits returns the approved limits.
 func DefaultRateLimits() RateLimits {
 	return RateLimits{
-		LoginPerIP:           ratelimit.Rate{N: 20, Window: time.Minute},
-		LoginPerEmail:        ratelimit.Rate{N: 10, Window: 15 * time.Minute},
-		RegisterPerIP:        ratelimit.Rate{N: 10, Window: time.Hour},
-		ResetPerIP:           ratelimit.Rate{N: 10, Window: 15 * time.Minute},
-		ResetPerEmail:        ratelimit.Rate{N: 3, Window: time.Hour},
-		ResetConfirmIP:       ratelimit.Rate{N: 10, Window: 15 * time.Minute},
-		PasswordPerUser:      ratelimit.Rate{N: 5, Window: 15 * time.Minute},
-		VerifyResendPerIP:    ratelimit.Rate{N: 10, Window: 15 * time.Minute},
-		VerifyResendPerEmail: ratelimit.Rate{N: 3, Window: time.Hour},
-		VerifyConfirmPerIP:   ratelimit.Rate{N: 10, Window: 15 * time.Minute},
-		MFAPerIP:             ratelimit.Rate{N: 20, Window: 15 * time.Minute},
-		MFAPerUser:           ratelimit.Rate{N: 10, Window: 15 * time.Minute},
-		QuotePerIP:           ratelimit.Rate{N: 120, Window: time.Minute},
-		ImageUploadPerUser:   ratelimit.Rate{N: 300, Window: time.Hour},
+		LoginPerIP:            ratelimit.Rate{N: 20, Window: time.Minute},
+		LoginPerEmail:         ratelimit.Rate{N: 10, Window: 15 * time.Minute},
+		RegisterPerIP:         ratelimit.Rate{N: 10, Window: time.Hour},
+		ResetPerIP:            ratelimit.Rate{N: 10, Window: 15 * time.Minute},
+		ResetPerEmail:         ratelimit.Rate{N: 3, Window: time.Hour},
+		ResetConfirmIP:        ratelimit.Rate{N: 10, Window: 15 * time.Minute},
+		PasswordPerUser:       ratelimit.Rate{N: 5, Window: 15 * time.Minute},
+		VerifyResendPerIP:     ratelimit.Rate{N: 10, Window: 15 * time.Minute},
+		VerifyResendPerEmail:  ratelimit.Rate{N: 3, Window: time.Hour},
+		VerifyConfirmPerIP:    ratelimit.Rate{N: 10, Window: 15 * time.Minute},
+		MFAPerIP:              ratelimit.Rate{N: 20, Window: 15 * time.Minute},
+		MFAPerUser:            ratelimit.Rate{N: 10, Window: 15 * time.Minute},
+		QuotePerIP:            ratelimit.Rate{N: 120, Window: time.Minute},
+		ImageUploadPerUser:    ratelimit.Rate{N: 300, Window: time.Hour},
+		EvidenceUploadPerUser: ratelimit.Rate{N: 30, Window: time.Hour},
 	}
 }
 
 func (l RateLimits) all() []ratelimit.Rate {
 	return []ratelimit.Rate{l.LoginPerIP, l.LoginPerEmail, l.RegisterPerIP, l.ResetPerIP, l.ResetPerEmail, l.ResetConfirmIP,
-		l.PasswordPerUser, l.VerifyResendPerIP, l.VerifyResendPerEmail, l.VerifyConfirmPerIP, l.MFAPerIP, l.MFAPerUser, l.QuotePerIP, l.ImageUploadPerUser}
+		l.PasswordPerUser, l.VerifyResendPerIP, l.VerifyResendPerEmail, l.VerifyConfirmPerIP, l.MFAPerIP, l.MFAPerUser, l.QuotePerIP, l.ImageUploadPerUser,
+		l.EvidenceUploadPerUser}
 }
 
 // LongestWindow is how long counters must be kept.

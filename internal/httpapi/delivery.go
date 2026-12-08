@@ -61,6 +61,9 @@ type deliveryTaskDTO struct {
 	CanCollect     bool                  `json:"can_collect_at_store"`
 	CanEndBooking  bool                  `json:"can_end_booking"`
 	AwaitingAction bool                  `json:"awaiting_follow_up"`
+	// ComplaintID marks a free replacement (OUTBOUND) or collection (RETURN)
+	// for a delivery complaint; null for the booking's own legs.
+	ComplaintID *string `json:"complaint_id"`
 }
 
 func ptrIf[T comparable](v T) *T {
@@ -87,6 +90,7 @@ func deliveryTaskOf(v rentalsapp.DeliveryView, wards map[string]string, staff bo
 		Address:  addressDTO{RecipientName: addr.RecipientName, Phone: addr.Phone, Line: addr.Line, WardCode: addr.WardCode, WardName: wards[addr.WardCode]},
 		Attempts: []attemptDTO{}, Actions: []delivery.TaskAction{},
 		GaveUpAt: t.GaveUpAt, FollowUp: ptrIf(t.FollowUp), Replaces: ptrIf(t.Replaces), ReplacedBy: ptrIf(t.ReplacedBy),
+		ComplaintID: ptrIf(t.ComplaintRef),
 	}
 	if !staff {
 		return d
@@ -98,7 +102,7 @@ func deliveryTaskOf(v rentalsapp.DeliveryView, wards map[string]string, staff bo
 	d.Actions = t.Actions()
 	notDelivered := b.Status == rentals.StatusRented && b.Fulfillment.DeliveredAt == nil
 	closedFor := func(f delivery.FollowUp) bool {
-		return t.Direction == delivery.Outbound && t.Status == delivery.StatusClosedUnfulfilled && t.FollowUp == f && notDelivered
+		return t.Direction == delivery.Outbound && t.ComplaintRef == "" && t.Status == delivery.StatusClosedUnfulfilled && t.FollowUp == f && notDelivered
 	}
 	d.CanCollect, d.CanEndBooking = closedFor(delivery.FollowUpAtStore), closedFor(delivery.FollowUpEndBooking) && b.Fulfillment.Undelivered == nil
 	return d

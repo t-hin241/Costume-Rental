@@ -95,6 +95,7 @@ func routes(s *shop, x sweepTarget) map[string]access {
 	user := "/api/v1/admin/users/" + x.stranger
 	task := "/api/v1/delivery/tasks/no-such-task"
 	change := "/api/v1/modifications/" + x.modification // withdrawn with its cancelled booking
+	complaint := "/api/v1/delivery-complaints/no-such-complaint"
 	reason := `{"reason":"thử"}`
 	return map[string]access{
 		"GET /api/v1/auth/me":                                         {allow: everyPerson},
@@ -115,8 +116,17 @@ func routes(s *shop, x sweepTarget) map[string]access {
 		"POST /api/v1/bookings/{id}/reschedule":                       {allow: buyers, path: id + "/reschedule", body: `{"pickup_date":"2026-11-24","slot_id":"morning","reason":"thử"}`},
 		"POST /api/v1/bookings/{id}/allocations/{allocation}/replace": {allow: front, path: id + "/allocations/no-such-allocation/replace", body: reason},
 		"POST /api/v1/bookings/{id}/contact-notes":                    {allow: front, path: id + "/contact-notes", body: `{"outcome":"REACHED","note":"thử"}`},
-		"POST /api/v1/bookings/{id}/confirm":                          {allow: front, path: id + "/confirm"},
-		"POST /api/v1/bookings/{id}/start-preparation":                {allow: front, path: id + "/start-preparation"},
+		"POST /api/v1/bookings/{id}/delivery-complaints": {allow: buyers, path: id + "/delivery-complaints",
+			body: `{"kind":"MISSING_ITEM","asset_ids":["x"],"description":"thiếu áo","evidence":[]}`},
+		"GET /api/v1/delivery-complaints":               {allow: front},
+		"POST /api/v1/delivery-complaints/{id}/accept":  {allow: front, path: complaint + "/accept", body: `{"fault":"STORE","note":"x"}`},
+		"POST /api/v1/delivery-complaints/{id}/reject":  {allow: front, path: complaint + "/reject", body: `{"note":"x"}`},
+		"POST /api/v1/delivery-complaints/{id}/replace": {allow: front, path: complaint + "/replace", body: `{"note":"x","shipment_code":"x","date":"2026-11-24","window_id":"deliver-am"}`},
+		"POST /api/v1/delivery-complaints/{id}/refund":  {allow: front, path: complaint + "/refund", body: `{"note":"x"}`},
+		"POST /api/v1/evidence":                         {allow: everyPerson, body: `not an image`}, // every account is also a customer
+		"GET /api/v1/evidence/{name}":                   {allow: everyPerson, path: "/api/v1/evidence/00000000-0000-0000-0000-000000000000.jpg"},
+		"POST /api/v1/bookings/{id}/confirm":            {allow: front, path: id + "/confirm"},
+		"POST /api/v1/bookings/{id}/start-preparation":  {allow: front, path: id + "/start-preparation"},
 		"POST /api/v1/bookings/{id}/handover": {allow: front, path: id + "/handover",
 			body: fmt.Sprintf(`{"checklist_completed":true,"delivered":[{"asset_id":%q,"preexisting_issues":""}]}`, x.asset)},
 		"POST /api/v1/bookings/{id}/returns":        {allow: front, path: id + "/returns", body: fmt.Sprintf(`{"asset_ids":[%q]}`, x.asset)},
@@ -218,7 +228,7 @@ func routes(s *shop, x sweepTarget) map[string]access {
 func (a *api) ledgerFacts() string {
 	a.t.Helper()
 	facts := make([]string, 0, 15)
-	for _, table := range []string{"bookings", "booking_transitions", "booking_modifications", "booking_contact_notes", "payments", "refunds", "ledger_charges", "fee_assessments",
+	for _, table := range []string{"bookings", "booking_transitions", "booking_modifications", "booking_contact_notes", "delivery_complaints", "evidence_files", "payments", "refunds", "ledger_charges", "fee_assessments",
 		"allocations", "assets", "asset_status_changes", "user_roles", "promotion_campaigns", "catalog_items"} {
 		facts = append(facts, fmt.Sprintf("%s=%d", table, a.count(`SELECT count(*) FROM `+table)))
 	}

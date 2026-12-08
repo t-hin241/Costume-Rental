@@ -7,6 +7,7 @@ import { bookingApi, storeApi } from '../../lib/api/endpoints';
 import type { BookingDetail } from '../../lib/api/types';
 import { formatMoney } from '../../lib/format';
 import { bookingStatus, paymentState } from '../../lib/labels';
+import { ComplaintDialog, ComplaintList } from '../bookings/complaints';
 import { DeliveryTracking } from '../bookings/delivery';
 import { RescheduleDialog } from '../bookings/late';
 import { ChangeDialog, ModificationCard, ModificationHistory } from '../bookings/modification';
@@ -24,7 +25,7 @@ export default function MyBooking() {
 }
 
 function BookingView({ booking }: { booking: BookingDetail }) {
-  const [dialog, setDialog] = useState<'cancel' | 'reschedule' | 'modify' | 'extend' | null>(null);
+  const [dialog, setDialog] = useState<'cancel' | 'reschedule' | 'modify' | 'extend' | 'complain' | null>(null);
   const store = useQuery({ queryKey: ['store-info'], queryFn: storeApi.info, staleTime: 5 * 60_000, retry: false });
   const pendingHold = booking.status === 'PENDING_CONFIRMATION' && booking.hold_expires_at;
   const owes = booking.finance.outstanding.amount > 0;
@@ -46,6 +47,13 @@ function BookingView({ booking }: { booking: BookingDetail }) {
         )}
         {store.data?.online_payment_available && booking.payment_options.length > 0 && <PayOnline booking={booking} channels={store.data.payment_channels} />}
         {booking.modification && <Card><ModificationCard booking={booking} modification={booking.modification} staff={false} /></Card>}
+        {booking.actions.includes('complain') && (
+          <Notice tone="info" title="Hàng nhận được có vấn đề?">
+            Thiếu món, sai món/size hoặc hỏng khi nhận: hãy báo cho cửa hàng ngay.{' '}
+            <Button size="sm" variant="outline" onClick={() => setDialog('complain')}>Báo sự cố khi nhận hàng</Button>
+          </Notice>
+        )}
+        {booking.complaints.length > 0 && <Card title="Báo sự cố khi nhận hàng"><ComplaintList complaints={booking.complaints} /></Card>}
         <div className="split">
           <div className="stack">
             {(booking.outbound === 'COURIER' || booking.return === 'COURIER') && <DeliveryTracking bookingId={booking.id} />}
@@ -72,6 +80,7 @@ function BookingView({ booking }: { booking: BookingDetail }) {
       {dialog === 'cancel' && <CancelDialog booking={booking} onClose={() => setDialog(null)} />}
       {dialog === 'reschedule' && <RescheduleDialog booking={booking} onClose={() => setDialog(null)} />}
       {(dialog === 'modify' || dialog === 'extend') && <ChangeDialog booking={booking} mode={dialog} staff={false} onClose={() => setDialog(null)} />}
+      {dialog === 'complain' && <ComplaintDialog booking={booking} onClose={() => setDialog(null)} />}
     </>
   );
 }

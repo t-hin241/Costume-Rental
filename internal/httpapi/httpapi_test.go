@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -111,12 +112,17 @@ func newAPI(t *testing.T, o options) *api {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = images.Close() })
+	evidence, err := mediafs.New(filepath.Join(mediaDir, "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = evidence.Close() })
 	h, err := httpapi.New(httpapi.Config{
 		CookieSecure: true, RequestTimeout: 10 * time.Second, RateLimits: o.limits, Now: clock.Now,
 		Limiter: ratelimit.NewMemory(clock.Now), TrustedOrigins: o.origins, TrustedProxies: o.proxies,
 		Services: &httpapi.Services{
 			Catalog: catalogapp.New(f.Pool, catalogapp.WithClock(shop.Now)), Rentals: bookings, Inventory: stock,
-			Support: supportapp.New(f.Pool, supportapp.WithClock(shop.Now)), Media: mediaapp.New(f.Pool, images, testImageLimit), Backoffice: backoffice.New(f.Pool, loc, bookings, stock, backoffice.WithClock(shop.Now)),
+			Support: supportapp.New(f.Pool, supportapp.WithClock(shop.Now)), Media: mediaapp.New(f.Pool, images, testImageLimit, mediaapp.WithEvidence(evidence)), Backoffice: backoffice.New(f.Pool, loc, bookings, stock, backoffice.WithClock(shop.Now)),
 			Retention: retentionapp.New(f.Pool, retentionapp.WithClock(shop.Now)),
 			Tax:       taxapp.New(f.Pool, loc, taxapp.WithClock(shop.Now)),
 			Store:     httpapi.StoreInfo{Name: "Cửa hàng thử", Address: "1 Đường Thử", Phone: "0900000000", Email: "shop@example.test", Hours: "9:00 - 18:00"},
