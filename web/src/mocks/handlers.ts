@@ -965,6 +965,7 @@ export const handlers: HttpHandler[] = [
         pending_confirmation: live.filter((b) => b.status === 'PENDING_CONFIRMATION').length, to_prepare: live.filter((b) => b.status === 'CONFIRMED').length,
         handovers_today: live.filter((b) => b.status === 'PREPARING' && on(b.pickup_at)).length, returns_today: live.filter((b) => b.status === 'RENTED' && on(b.due_at)).length,
         inspections_open: live.filter((b) => b.status === 'RETURN_INSPECTION').length, overdue: live.filter(isOverdue).length, conflicts: conflictsOf().length,
+        returns_to_book: 0, // the mock keeps no courier shipments
         assets_blocked: db.assets.filter((a) => !['READY', 'RENTED', 'RETIRED'].includes(a.status)).length,
       },
       queue: queue.map(summaryOf),
@@ -1211,6 +1212,11 @@ export const handlers: HttpHandler[] = [
       position: { security_held: held('SECURITY'), reservation_held: held('RESERVATION'), owed_ended: vnd(0), owed_ended_bookings: 0, due_open: vnd(0),
         pending_refunds: sum(waiting), pending_payments: vnd(0), overpaid: vnd(0) },
     });
+  }),
+  // The mock keeps no courier shipments, so no final carrier fees either.
+  get('/admin/finance/freight', () => {
+    requirePerm('payment.reconcile');
+    return json({ items: [], flagged: 0, store_cost: vnd(0) });
   }),
   get('/admin/finance/reconciliation', ({ request }) => {
     requirePerm('revenue.read');

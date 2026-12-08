@@ -9,6 +9,7 @@ import (
 	"webee_rentor/internal/delivery"
 	"webee_rentor/internal/domainerr"
 	"webee_rentor/internal/identity"
+	"webee_rentor/internal/inventory"
 	"webee_rentor/internal/rentals"
 	"webee_rentor/internal/rentals/rentalsapp"
 )
@@ -64,6 +65,19 @@ type deliveryTaskDTO struct {
 	// ComplaintID marks a free replacement (OUTBOUND) or collection (RETURN)
 	// for a delivery complaint; null for the booking's own legs.
 	ComplaintID *string `json:"complaint_id"`
+	// Staff only: carrier fees, a pickup due to be booked now (T05) and the
+	// items the shipment carries.
+	CarrierFeeEstimated *moneyDTO        `json:"carrier_fee_estimated"`
+	CarrierFeeFinal     *moneyDTO        `json:"carrier_fee_final"`
+	ToBook              bool             `json:"to_book"`
+	Items               []carriedItemDTO `json:"items"`
+}
+
+type carriedItemDTO struct {
+	AssetID inventory.AssetID `json:"asset_id"`
+	Code    string            `json:"asset_code"`
+	Lost    bool              `json:"lost"`
+	Damaged bool              `json:"damaged"`
 }
 
 func ptrIf[T comparable](v T) *T {
@@ -88,7 +102,7 @@ func deliveryTaskOf(v rentalsapp.DeliveryView, wards map[string]string, staff bo
 		WindowFrom: t.Window.Start(), WindowUntil: t.Window.End(), ExpectedAt: t.ExpectedAt, PickedUpAt: t.PickedUpAt,
 		DeliveredAt: t.DeliveredAt, ReceivedAt: t.ReceivedAt, CustomerFee: moneyOf(t.CustomerFee),
 		Address:  addressDTO{RecipientName: addr.RecipientName, Phone: addr.Phone, Line: addr.Line, WardCode: addr.WardCode, WardName: wards[addr.WardCode]},
-		Attempts: []attemptDTO{}, Actions: []delivery.TaskAction{},
+		Attempts: []attemptDTO{}, Actions: []delivery.TaskAction{}, Items: []carriedItemDTO{},
 		GaveUpAt: t.GaveUpAt, FollowUp: ptrIf(t.FollowUp), Replaces: ptrIf(t.Replaces), ReplacedBy: ptrIf(t.ReplacedBy),
 		ComplaintID: ptrIf(t.ComplaintRef),
 	}
@@ -100,6 +114,10 @@ func deliveryTaskOf(v rentalsapp.DeliveryView, wards map[string]string, staff bo
 		return attemptDTO{ID: a.ID, Status: a.Status, At: a.At, Fault: a.Fault, Reason: a.Reason, Classified: a.Fault != delivery.FaultUnknown}
 	})
 	d.Actions = t.Actions()
+	d.CarrierFeeEstimated, d.CarrierFeeFinal, d.ToBook = moneyPtr(t.CarrierFeeEstimated), moneyPtr(t.CarrierFeeFinal), v.ToBook
+	d.Items = mapped(v.Items, func(i rentalsapp.CarriedItem) carriedItemDTO {
+		return carriedItemDTO{AssetID: i.AssetID, Code: i.Code, Lost: i.Lost, Damaged: i.Damaged}
+	})
 	notDelivered := b.Status == rentals.StatusRented && b.Fulfillment.DeliveredAt == nil
 	closedFor := func(f delivery.FollowUp) bool {
 		return t.Direction == delivery.Outbound && t.ComplaintRef == "" && t.Status == delivery.StatusClosedUnfulfilled && t.FollowUp == f && notDelivered
@@ -136,7 +154,14 @@ func (s *Server) deliveryBoard(w http.ResponseWriter, r *http.Request, p identit
 			return
 		}
 	}
-	views, total, err := s.svc.Rentals.DeliveryBoard(r.Context(), p, open, page, size)
+	toBook := false
+	if v := r.URL.Query().Get("to_book"); v != "" {
+		if toBook, err = strconv.ParseBool(v); err != nil {
+			writeError(w, r, domainerr.Invalid("to_book", "must be true or false"))
+			return
+		}
+	}
+	views, total, err := s.svc.Rentals.DeliveryBoard(r.Context(), p, open, toBook, page, size)
 	if err != nil {
 		writeError(w, r, err)
 		return

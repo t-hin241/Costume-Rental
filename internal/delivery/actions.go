@@ -14,6 +14,10 @@ const (
 	DoClose            TaskAction = "CLOSE"
 	DoReceive          TaskAction = "RECEIVE"
 	DoConfirmCancelled TaskAction = "CONFIRM_CANCELLED"
+	// DoRecordItems: record items of the parcel the carrier lost or damaged.
+	DoRecordItems TaskAction = "RECORD_ITEMS"
+	// DoRecordFinalFee: record what the carrier finally charged (T05).
+	DoRecordFinalFee TaskAction = "RECORD_FINAL_FEE"
 )
 
 // Actions lists what staff may do with the task in its current status. The
@@ -42,6 +46,16 @@ func (t *Task) Actions() []TaskAction {
 	}
 	if t.Status != StatusClosedUnfulfilled && slices.ContainsFunc(t.Attempts, func(a Attempt) bool { return a.Fault == FaultUnknown }) {
 		out = append(out, DoClassifyAttempt)
+	}
+	// The parcel is or was with the carrier: it may have lost or damaged
+	// items. Which items, and whether that is still possible, the booking
+	// decides when the record arrives.
+	if slices.Contains([]Status{StatusPickedUp, StatusInTransit, StatusDelivered, StatusDeliveryFailed, StatusPickupConfirmed,
+		StatusReturnFailed, StatusDamaged, StatusManualReview, StatusReceivedAtStore}, t.Status) {
+		out = append(out, DoRecordItems)
+	}
+	if t.ProviderShipmentCode != "" && t.ProviderShipmentCode != "manual" {
+		out = append(out, DoRecordFinalFee)
 	}
 	return out
 }

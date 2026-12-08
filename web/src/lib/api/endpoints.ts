@@ -3,7 +3,7 @@ import type {
   AdminBundle, AdminItem, AdminUser, Asset, AssetAction, AssetHistoryEntry, AssetStatus, AuditEvent, Availability, BookingDetail, Complaint, ComplaintInput, ContactNote, ContactOutcome,
   BookingInput, BookingStatus, BookingSummary, Bucket, Campaign, CancellationPreview, Category, Condition, Dashboard, DeliveryFault, DeliveryStatus,
   DeliveryTask, FeeAssessment, FeeKind, FollowUp, LegMode,
-  FulfillmentOptions, LoginResult, MFAEnrollment, Modification, ModificationInput, Money, OfferingDetail, OfferingKind, OfferingPage, OpsAlerts, OpsOverview, Page,
+  FreightRow, FulfillmentOptions, LoginResult, MFAEnrollment, Modification, ModificationInput, Money, OfferingDetail, OfferingKind, OfferingPage, OpsAlerts, OpsOverview, Page,
   PaymentChannel, PaymentMethod, PaymentPurpose, PaymentSession, PermissionMatrix, PolicyDocument, Profile, ProfileReview, PublicPolicy, Quote, RentalPackage, Role, ScheduleEvent, Session, StoreCalendar,
   StoreInfo, SupportRequest, SupportTopic, User,
   CashFlow, ManualRevenueInput, Reconciliation, ReconciliationReport, ReportGroup, RevenueEntry, RevenueQuery, RevenueReportRow, RevenueYear,
@@ -201,7 +201,11 @@ const task = (id: string) => `/delivery/tasks/${encodeURIComponent(id)}`;
 // carrier's app and record here what happens to it.
 export const deliveryApi = {
   ofBooking: (bookingId: string) => api<{ items: DeliveryTask[] }>(`${booking(bookingId)}/deliveries`),
-  board: (query: { open: boolean; page: number; page_size: number }) => api<Page<DeliveryTask>>('/delivery/tasks', { query: { ...query } }),
+  board: (query: { open: boolean; to_book?: boolean; page: number; page_size: number }) => api<Page<DeliveryTask>>('/delivery/tasks', { query: { ...query } }),
+  /** Items of the parcel the carrier lost or damaged (T05). */
+  recordItems: (id: string, body: { outcome: 'LOST' | 'DAMAGED'; asset_ids: string[]; reason: string }) =>
+    api<DeliveryTask>(`${task(id)}/items`, { method: 'POST', body }),
+  finalFee: (id: string, amount: Money) => api<DeliveryTask>(`${task(id)}/final-fee`, { method: 'POST', body: { amount } }),
   recordShipment: (id: string, shipment_code: string) => api<DeliveryTask>(`${task(id)}/shipment`, { method: 'POST', body: { shipment_code } }),
   markReady: (id: string) => api<DeliveryTask>(`${task(id)}/ready`, { method: 'POST' }),
   recordEvent: (id: string, body: DeliveryEventInput) => api<DeliveryTask>(`${task(id)}/events`, { method: 'POST', body }),
@@ -321,6 +325,8 @@ export const revenueApi = {
   cashFlow: (query: { from: string; to: string }) => api<CashFlow>('/admin/finance/cash-flow', { query: { ...query } }),
   reconciliation: (query: { from: string; to: string }) =>
     api<ReconciliationReport>('/admin/finance/reconciliation', { query: { ...query } }),
+  freight: (query: { from: string; to: string }) =>
+    api<{ items: FreightRow[]; flagged: number; store_cost: Money }>('/admin/finance/freight', { query: { ...query } }),
   transactions: (query: { from: string; to: string; kind?: TxnKind | ''; reconciled?: 'true' | 'false' | ''; page?: number; page_size?: number }) =>
     api<Page<Transaction>>('/admin/finance/transactions', { query: { ...query } }),
   reconcile: (kind: TxnKind, id: string, body: { statement_ref: string; note: string }) =>

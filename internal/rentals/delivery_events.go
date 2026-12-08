@@ -110,8 +110,9 @@ func (b *Booking) RecordReceivedAtStore(actor identity.Actor, assets []inventory
 }
 
 // RecordLostInTransit records an item the carrier lost: on the way to the
-// customer (not yet delivered) or on the way back (after the customer handed
-// it over). The customer is not charged for it.
+// customer (not yet delivered) or on the way back (handed to a courier and
+// not yet in the store: the booking's return or a complaint collection; a
+// counter return stamps both at once). The customer is not charged for it.
 func (b *Booking) RecordLostInTransit(actor identity.Actor, asset inventory.AssetID, reason string, at time.Time) (Transition, error) {
 	if !actor.IsUser() {
 		return Transition{}, ErrActorRequired
@@ -127,7 +128,7 @@ func (b *Booking) RecordLostInTransit(actor identity.Actor, asset inventory.Asse
 		return Transition{}, err
 	}
 	outbound := b.Fulfillment.Outbound.orStore() == LegCourier && it.ReturnedAt == nil && (b.Fulfillment.DeliveredAt == nil || it.NotReceived)
-	inbound := b.Fulfillment.Return.orStore() == LegCourier && it.ReturnedAt != nil && it.ReceivedAt == nil
+	inbound := it.ReturnedAt != nil && it.ReceivedAt == nil
 	if it.Resolved() || (!outbound && !inbound) {
 		return Transition{}, fmt.Errorf("booking %s asset %s is not with the carrier: %w", b.ID, asset, ErrInvalidTransition)
 	}

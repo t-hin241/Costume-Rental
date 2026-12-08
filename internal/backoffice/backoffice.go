@@ -75,7 +75,10 @@ type Overview struct {
 	Counts    rentalspg.OpsCounts
 	Overdue   int
 	Conflicts int
-	Queue     []rentalsapp.Summary
+	// ReturnsToBook: courier pickups due to be booked with the carrier now
+	// (T05); zero for a reader who does not see deliveries.
+	ReturnsToBook int
+	Queue         []rentalsapp.Summary
 }
 
 // Overview counts today's work and lists what waits for staff.
@@ -111,7 +114,13 @@ func (s *Service) Overview(ctx context.Context, p identity.Principal) (Overview,
 	if err != nil {
 		return Overview{}, err
 	}
-	return Overview{Date: today, Counts: counts, Overdue: len(overdue), Conflicts: len(conflicts), Queue: queue}, nil
+	toBook := 0
+	if p.Can(identity.PermDeliveryReadAll) {
+		if toBook, err = s.rentals.ReturnsToBook(ctx, p); err != nil {
+			return Overview{}, err
+		}
+	}
+	return Overview{Date: today, Counts: counts, Overdue: len(overdue), Conflicts: len(conflicts), ReturnsToBook: toBook, Queue: queue}, nil
 }
 
 // ScheduleEntry is a handover or a return on the calendar.

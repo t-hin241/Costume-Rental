@@ -179,7 +179,9 @@ export type DeliveryStatus =
   | 'LOST' | 'DAMAGED' | 'MANUAL_REVIEW' | 'CLOSED_UNFULFILLED';
 export type DeliveryFault = 'UNKNOWN' | 'CUSTOMER' | 'STORE' | 'CARRIER';
 export type FollowUp = 'NEW_SHIPMENT' | 'AT_STORE' | 'END_BOOKING';
-export type DeliveryAction = 'RECORD_SHIPMENT' | 'MARK_READY' | 'RECORD_EVENT' | 'CLASSIFY_ATTEMPT' | 'CLOSE' | 'RECEIVE' | 'CONFIRM_CANCELLED';
+export type DeliveryAction = 'RECORD_SHIPMENT' | 'MARK_READY' | 'RECORD_EVENT' | 'CLASSIFY_ATTEMPT' | 'CLOSE' | 'RECEIVE' | 'CONFIRM_CANCELLED'
+  /** T05: items the carrier lost or damaged, and the carrier's final fee. */
+  | 'RECORD_ITEMS' | 'RECORD_FINAL_FEE';
 
 export interface DeliveryAttempt {
   id: string;
@@ -221,6 +223,30 @@ export interface DeliveryTask {
   awaiting_follow_up: boolean;
   /** Set on a free replacement (OUTBOUND) or collection (RETURN) for a delivery complaint. */
   complaint_id: string | null;
+  /** Staff only (T05): carrier fees, a pickup due to be booked now, and the items the parcel carries. */
+  carrier_fee_estimated: Money | null;
+  carrier_fee_final: Money | null;
+  to_book: boolean;
+  items: { asset_id: string; asset_code: string; lost: boolean; damaged: boolean }[];
+}
+
+/** One shipment with a final carrier fee (T05, D48). */
+export interface FreightRow {
+  task_id: string;
+  booking_id: string;
+  booking_code: string;
+  direction: DeliveryDirection;
+  complaint_id: string | null;
+  shipment_code: string | null;
+  window_from: string;
+  customer_fee: Money;
+  estimated: Money | null;
+  final: Money;
+  /** Final less estimate; zero without an estimate. */
+  variance: Money;
+  within_tolerance: boolean;
+  /** What the store bears: final less what the customer paid. */
+  store_cost: Money;
 }
 
 export interface BookingLineInput {
@@ -738,6 +764,8 @@ export interface OpsCounters {
   inspections_open: number;
   overdue: number;
   conflicts: number;
+  /** Courier pickups due to be booked with the carrier now (T05). */
+  returns_to_book: number;
   assets_blocked: number;
 }
 

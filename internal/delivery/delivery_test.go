@@ -435,3 +435,45 @@ func TestManualAttemptsAndActions(t *testing.T) {
 		t.Fatalf("classified final attempt actions = %v", got)
 	}
 }
+
+// T05: a pickup is to book from return_shipment_lead before its window ends,
+// until it is booked with the carrier.
+func TestReturnPickupToBook(t *testing.T) {
+	back := task(t, delivery.Return) // window [now, now+2h)
+	lead := 24 * time.Hour
+	if back.ToBook(now.Add(-23*time.Hour), lead) {
+		t.Fatal("more than a day before the window ends")
+	}
+	if !back.ToBook(now.Add(-22*time.Hour), lead) || !back.ToBook(now.Add(5*time.Hour), lead) {
+		t.Fatal("within a day of the window end, or past it, the pickup is to book")
+	}
+	if task(t, delivery.Outbound).ToBook(now, lead) {
+		t.Fatal("only pickups are booked ahead")
+	}
+	if _, err := back.RecordCreated(delivery.ShipmentResult{ProviderShipmentCode: "x"}); err == nil {
+		t.Fatal("a scheduled pickup must be queued before recording a shipment")
+	}
+	if err := back.RequestCreation(); err != nil {
+		t.Fatal(err)
+	}
+	if back.ToBook(now, lead) {
+		t.Fatal("a pickup queued for creation is no longer scheduled")
+	}
+}
+
+// Complaint shipments are free and cannot end the booking.
+func TestComplaintShipmentsAreFree(t *testing.T) {
+	w, _ := period.New(now, now.Add(2*time.Hour))
+	req := delivery.NewTaskRequest{
+		ID: "c-task", BookingRef: "bk-1", CustomerID: "cust-a", Direction: delivery.Outbound, ProviderCode: "ghn",
+		Store: store, Customer: customer, Window: w, Parcel: delivery.Parcel{WeightGram: 800, PackageCount: 1, DeclaredValue: vnd(550_000)},
+		CustomerFee: vnd(30_000), ComplaintRef: "cp-1", Now: now,
+	}
+	if _, err := delivery.NewTask(req); err == nil {
+		t.Fatal("a complaint shipment with a customer fee was accepted")
+	}
+	req.CustomerFee = vnd(0)
+	if tk, err := delivery.NewTask(req); err != nil || tk.ComplaintRef != "cp-1" {
+		t.Fatalf("complaint shipment: %v", err)
+	}
+}

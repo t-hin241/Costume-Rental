@@ -13,7 +13,7 @@ import { businessToday, formatDateTime, formatMoney, formatNumber } from '../../
 import { bookingStatus, bucket, paymentMethod, revenueCategory, revenueMismatch, txnKind } from '../../lib/labels';
 import { monthStart, PeriodFields } from './period';
 
-type Tab = 'report' | 'transactions' | 'cash';
+type Tab = 'report' | 'transactions' | 'cash' | 'freight';
 
 const vnd = (amount: number) => ({ amount, currency: 'VND' as const });
 const bookingLink = (id: string, code: string) => <Link className="link" to={`/ops/bookings/${id}`}>{code}</Link>;
@@ -33,10 +33,12 @@ export default function Reconciliation() {
         { value: 'report', label: 'Báo cáo đối soát' },
         { value: 'transactions', label: 'Giao dịch' },
         { value: 'cash', label: 'Dòng tiền' },
+        { value: 'freight', label: 'Cước vận chuyển' },
       ]} />
       {tab === 'report' && <ReportTab from={from} to={to} />}
       {tab === 'transactions' && <TransactionsTab from={from} to={to} />}
       {tab === 'cash' && <CashTab from={from} to={to} />}
+      {tab === 'freight' && <FreightTab from={from} to={to} />}
     </>
   );
 }
@@ -278,6 +280,46 @@ function CashTab({ from, to }: { from: string; to: string }) {
               <Card title="Tiền đã nhận trong kỳ" flush>{movementRows(c.received)}</Card>
               <Card title="Tiền đã hoàn trong kỳ" flush>{movementRows(c.refunded)}</Card>
             </div>
+          </div>
+        );
+      }}
+    </QueryState>
+  );
+}
+
+/** Final carrier fees against the estimate and what customers paid (T05, D48). */
+function FreightTab({ from, to }: { from: string; to: string }) {
+  const result = useQuery({ queryKey: ['revenue', 'freight', from, to], queryFn: () => revenueApi.freight({ from, to }), enabled: Boolean(from && to) });
+  return (
+    <QueryState query={result} skeleton={<Skeleton height={300} />}>
+      {({ items, flagged, store_cost }) => {
+        return (
+          <div className="stack-lg">
+            <Notice tone="info">
+              Cước thực tế lệch cước ước tính quá ngưỡng thì cần xem xét; phí khách đã trả không tự đổi. Tiền hãng bồi thường hàng mất/hỏng ghi ở doanh thu ngoài website, nhóm "Khoản thu khác".
+            </Notice>
+            <div className="stat-grid stat-grid-3">
+              <Stat label="Vận đơn có cước thực tế" value={formatNumber(items.length)} />
+              <Stat label="Lệch quá ngưỡng" value={formatNumber(flagged)} tone={flagged > 0 ? 'warn' : undefined} />
+              <Stat label="Cửa hàng chịu thêm" value={formatMoney(store_cost)} foot="Cước thực tế trừ phí khách đã trả" />
+            </div>
+            {items.length === 0 ? <EmptyState icon="truck" title="Chưa có cước thực tế trong kỳ" /> : (
+              <Card flush>
+                <DataTable rows={items} rowKey={(r) => r.task_id} caption="Cước vận chuyển" columns={[
+                  { key: 'booking', header: 'Đơn', render: (r) => <>{bookingLink(r.booking_id, r.booking_code)}<span className="cell-sub">{r.complaint_id ? 'Vận đơn khiếu nại' : r.direction === 'OUTBOUND' ? 'Chiều giao' : 'Chiều về'}{r.shipment_code ? ` · ${r.shipment_code}` : ''}</span></> },
+                  { key: 'window', header: 'Khung giờ', render: (r) => formatDateTime(r.window_from) },
+                  { key: 'customer', header: 'Khách trả', align: 'right', render: (r) => <span className="tnum">{formatMoney(r.customer_fee)}</span> },
+                  { key: 'estimated', header: 'Ước tính', align: 'right', render: (r) => <span className="tnum">{r.estimated ? formatMoney(r.estimated) : '—'}</span> },
+                  { key: 'final', header: 'Thực tế', align: 'right', render: (r) => <strong className="tnum">{formatMoney(r.final)}</strong> },
+                  { key: 'variance', header: 'Lệch ước tính', align: 'right', render: (r) => (
+                    <span className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                      <span className="tnum">{formatMoney(r.variance)}</span>
+                      {!r.within_tolerance && <Badge tone="warning" label="Cần xem xét" />}
+                    </span>
+                  ) },
+                ]} />
+              </Card>
+            )}
           </div>
         );
       }}

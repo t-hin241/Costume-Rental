@@ -178,8 +178,11 @@ type Filter struct {
 	Open bool
 	// WindowBefore keeps tasks whose window starts before it.
 	WindowBefore *time.Time
-	Limit        int
-	Offset       int
+	// ToBookBy keeps pickups (RETURN) not booked with the carrier yet whose
+	// window ends by then: due now + return_shipment_lead (T05).
+	ToBookBy *time.Time
+	Limit    int
+	Offset   int
 }
 
 // ListTasks reads tasks by window start, with the total before paging.
@@ -192,6 +195,10 @@ func ListTasks(ctx context.Context, q postgres.Querier, f Filter) ([]*delivery.T
 	if f.WindowBefore != nil {
 		args = append(args, f.WindowBefore.UTC())
 		where = append(where, fmt.Sprintf("window_from < $%d", len(args)))
+	}
+	if f.ToBookBy != nil {
+		args = append(args, f.ToBookBy.UTC())
+		where = append(where, fmt.Sprintf("direction = 'RETURN' AND status = 'SCHEDULED' AND window_until <= $%d", len(args)))
 	}
 	cond := ""
 	if len(where) > 0 {
@@ -392,4 +399,41 @@ func moneyPtr(v *int64, c money.Currency) (*money.Money, error) {
 		return nil, fmt.Errorf("carrier fee: %w", err)
 	}
 	return &m, nil
+}
+
+// FreightStored is a task with a final carrier fee and its booking code.
+type FreightStored struct {
+	Stored
+	BookingCode string
+}
+
+// TasksWithFinalFee lists tasks with a final carrier fee whose window starts
+// in [from, to), oldest first, at most limit.
+func TasksWithFinalFee(ctx context.Context, q postgres.Querier, from, to time.Time, limit int) ([]FreightStored, error) {
+	rows, err := q.Query(ctx, `SELECT t.id, b.code FROM delivery_tasks t JOIN bookings b ON b.id = t.booking_id
+		WHERE t.carrier_fee_final IS NOT NULL AND t.window_from >= $1 AND t.window_from < $2
+		ORDER BY t.window_from, t.id LIMIT $3`, from.UTC(), to.UTC(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("read freight: %w", err)
+	}
+	type ref struct {
+		id   delivery.TaskID
+		code string
+	}
+	refs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (ref, error) {
+		var x ref
+		return x, r.Scan(&x.id, &x.code)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read freight: %w", err)
+	}
+	out := make([]FreightStored, 0, len(refs))
+	for _, r := range refs {
+		t, v, err := LoadTask(ctx, q, r.id, false)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, FreightStored{Stored: Stored{Task: t, Version: v}, BookingCode: r.code})
+	}
+	return out, nil
 }
