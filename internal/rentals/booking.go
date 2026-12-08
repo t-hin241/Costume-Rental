@@ -60,6 +60,7 @@ const (
 	ActionModify           Action = "booking.modify"
 	ActionDelivery         Action = "booking.delivery"
 	ActionComplain         Action = "booking.complain"
+	ActionNoteContact      Action = "booking.note_contact"
 )
 
 // CancelReason classifies a cancellation.
@@ -86,6 +87,7 @@ var (
 	ErrNoShowTooEarly          = domainerr.New(domainerr.KindInvalidState, "rentals.no_show_too_early", "no-show can only be recorded after the no-show deadline following pickup")
 	ErrInspectionIncomplete    = domainerr.New(domainerr.KindInvalidState, "rentals.inspection_incomplete", "all returned assets must be inspected")
 	ErrOpenFeeAssessments      = domainerr.New(domainerr.KindInvalidState, "rentals.open_fee_assessments", "proposed or disputed fees must be decided before completion")
+	ErrNoReplacement           = domainerr.New(domainerr.KindConflict, "rentals.no_replacement_asset", "no other asset of this size is ready and free for the booking's time; change the size, move or cancel the booking")
 	ErrModificationOpen        = domainerr.New(domainerr.KindInvalidState, "rentals.modification_open", "a booking change is pending; confirm, reject or cancel it first")
 	ErrVerificationWindowOpen  = domainerr.New(domainerr.KindInvalidState, "rentals.verification_window_open", "the missing-item verification window has not ended")
 	ErrNotSettled              = domainerr.New(domainerr.KindInvalidState, "rentals.not_settled", "payments, deposit and refunds must be reconciled before completion")

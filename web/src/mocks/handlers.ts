@@ -1,11 +1,11 @@
 import { http, HttpResponse, type HttpHandler } from 'msw';
 import type {
-  AssetAction, AssetStatus, Availability, BookingInput, BookingLineInput, ChangeKind, ModificationInput, ManualRevenueInput, Reconciliation, RevenueCategory, RevenueEntry, TaxProfile, TaxProfileInput, Transaction, TxnKind, BookingItem, BookingLine, CalendarDay, Condition, Dashboard, FeeKind, OfferingCard, Page, PaymentChannel, PaymentPurpose, PaymentSession, PublicPolicy, Quote, Role, Session, ChargeKind,
+  AssetAction, AssetStatus, Availability, BookingInput, BookingLineInput, ChangeKind, ModificationInput, ManualRevenueInput, Reconciliation, RevenueCategory, RevenueEntry, TaxProfile, TaxProfileInput, Transaction, TxnKind, BookingItem, BookingLine, CalendarDay, Condition, Dashboard, FeeKind, OfferingCard, Page, PaymentChannel, PaymentPurpose, PaymentSession, PublicPolicy, Quote, Role, Session, ChargeKind, ConflictAlert, ContactNote, ContactOutcome,
 } from '../lib/api/types';
 import { addBusinessDays, businessToday } from '../lib/format';
 import {
-  actionsFor, assetActions, bundleCard, bundleDeposit, bundleDetail, conditionToAsset, db, demoPassword, detailOf, financeOf, isOverdue, itemCard, itemDetail,
-  modificationView, nextCode, openModification, paymentOptions, persist, summaryOf, vnd, type MockBooking, type MockPaymentSession,
+  actionsFor, assetActions, bundleCard, bundleDeposit, bundleDetail, conditionToAsset, contactable, db, demoPassword, detailOf, financeOf, isOverdue, itemCard, itemDetail,
+  itemActions, modificationView, nextCode, openModification, paymentOptions, persist, summaryOf, vnd, type MockBooking, type MockPaymentSession,
 } from './db';
 
 // A stand-in for the proposed API in web/API_CONTRACT.md, for local development
@@ -199,12 +199,22 @@ function checkAvailability(input: BookingInput): Availability {
   return { available: shortages.length === 0, shortages, pickup_at: new Date(pickup).toISOString(), due_at: new Date(due).toISOString() };
 }
 
+const lastContact = (b: MockBooking, can: (p: string) => boolean) => (can('booking.read_all') ? b.contact_notes?.at(-1) ?? null : null);
+
 // In this demo the first late booking endangers the next confirmed one.
-function conflictsOf() {
+function conflictsOf(can: (p: string) => boolean = () => false): ConflictAlert[] {
   const late = db.bookings.find(isOverdue);
   const upcoming = db.bookings.find((b) => b.status === 'CONFIRMED');
   if (!late || !upcoming) return [];
-  return [{ overdue_booking: summaryOf(late), asset_code: late.items[0]?.asset_code ?? '', item_name: late.items[0]?.name ?? '', endangered: [summaryOf(upcoming)] }];
+  const actions = itemActions(upcoming, can);
+  return [{
+    kind: 'OVERDUE', overdue_booking: summaryOf(late), asset_code: late.items[0]?.asset_code ?? '', item_name: late.items[0]?.name ?? '',
+    last_contact: lastContact(late, can),
+    endangered: [{
+      booking: summaryOf(upcoming), allocation_id: actions.length > 0 ? upcoming.items[0]?.allocation_id ?? null : null, actions,
+      last_contact: lastContact(upcoming, can),
+    }],
+  }];
 }
 
 function deliveryFee(mode: string) {
@@ -253,7 +263,7 @@ function placeBooking(input: BookingInput, customerId: string): MockBooking {
       if (!asset) throw new Refused(409, 'inventory.insufficient');
       taken.add(asset.id);
       asset.booking_code = code;
-      items.push({ asset_id: asset.id, asset_code: asset.code, asset_status: asset.status, line_id: `L${i + 1}`, name: asset.item_name, variant_label: `${asset.size} · ${asset.color}`, state: 'ALLOCATED', preexisting_issues: '', returned_at: null, conditions: [], inspection_notes: '' });
+      items.push({ asset_id: asset.id, asset_code: asset.code, asset_status: asset.status, line_id: `L${i + 1}`, name: asset.item_name, variant_label: `${asset.size} · ${asset.color}`, state: 'ALLOCATED', preexisting_issues: '', returned_at: null, conditions: [], inspection_notes: '', allocation_id: `al-${code}-${items.length + 1}`, actions: [] });
     }
   });
   const now = new Date().toISOString();
@@ -267,7 +277,7 @@ function placeBooking(input: BookingInput, customerId: string): MockBooking {
       { id: `${code}-sec`, kind: 'SECURITY_DEPOSIT', amount: quote.security_total.amount, reversed: false, reason: '' },
       ...(quote.delivery_outbound_fee.amount + quote.delivery_return_fee.amount > 0 ? [{ id: `${code}-del`, kind: 'DELIVERY_FEE' as const, amount: quote.delivery_outbound_fee.amount + quote.delivery_return_fee.amount, reversed: false, reason: '' }] : []),
     ],
-    payments: [], refunds: [], fees: [], settled: false, modifications: [],
+    payments: [], refunds: [], fees: [], settled: false, modifications: [], contact_notes: [],
   };
   db.bookings.unshift(b);
   return b;
@@ -643,7 +653,9 @@ export const handlers: HttpHandler[] = [
   post('/bookings/:id/reschedule', async ({ params, request }) => {
     const ctx = bookingAccess(params.id);
     requireAction(ctx.b, ctx, ctx.own, 'reschedule');
-    const { pickup_date, slot_id } = await request.json() as { pickup_date: string; slot_id: string };
+    const { pickup_date, slot_id, reason = '' } = await request.json() as { pickup_date: string; slot_id: string; reason?: string };
+    const staff = !ctx.own && ctx.can('booking.reschedule_any');
+    if (staff && !reason.trim()) throw new Refused(400, 'rentals.reason_required');
     const pkg = db.packages.find((p) => p.label === ctx.b.package_label);
     const { pickup, due } = schedule({ package_id: pkg?.id ?? '', pickup_date, slot_id, outbound: ctx.b.outbound, return: ctx.b.return, lines: [] });
     for (const i of ctx.b.items) {
@@ -652,8 +664,38 @@ export const handlers: HttpHandler[] = [
     ctx.b.pickup_at = new Date(pickup).toISOString();
     ctx.b.earliest_pickup_at = new Date(Math.min(pickup, new Date(ctx.b.earliest_pickup_at).getTime())).toISOString();
     ctx.b.due_at = new Date(due).toISOString();
-    ctx.b.transitions.push({ action: 'booking.reschedule', to: ctx.b.status, at: new Date().toISOString(), actor: ctx.user.full_name, note: '' });
+    if (ctx.b.status === 'PREPARING') ctx.b.status = 'CONFIRMED';
+    ctx.b.transitions.push({ action: 'booking.reschedule', to: ctx.b.status, at: new Date().toISOString(), actor: ctx.user.full_name, note: staff ? reason.trim() : '' });
     return json(detailOf(ctx.b, ctx.can, ctx.own));
+  }),
+  post('/bookings/:id/allocations/:allocation/replace', async ({ params, request }) => {
+    const ctx = bookingAccess(params.id);
+    if (!ctx.can('rental.prepare')) throw new Refused(403, 'identity.forbidden');
+    const { reason = '' } = await request.json() as { reason?: string };
+    const item = ctx.b.items.find((i) => i.allocation_id === params.allocation && i.state === 'ALLOCATED');
+    if (!item) throw new Refused(400, 'rentals.asset_mismatch');
+    if (!itemActions(ctx.b, ctx.can).includes('replace_asset')) throw new Refused(409, 'rentals.invalid_transition');
+    if (!reason.trim()) throw new Refused(400, 'rentals.reason_required');
+    const old = assetOf(item.asset_id);
+    const next = freeAssets(old.variant_id, new Date(ctx.b.pickup_at).getTime(), new Date(ctx.b.due_at).getTime()).find((a) => a.id !== old.id);
+    if (!next) throw new Refused(409, 'rentals.no_replacement_asset');
+    old.booking_code = null;
+    next.booking_code = ctx.b.code;
+    Object.assign(item, { asset_id: next.id, asset_code: next.code, asset_status: next.status, allocation_id: `al-${ctx.b.code}-${Date.now()}` });
+    ctx.b.transitions.push({ action: 'booking.replace_asset', to: ctx.b.status, at: new Date().toISOString(), actor: ctx.user.full_name, note: `${old.code} → ${next.code}: ${reason.trim()}` });
+    audit(ctx.user.full_name, 'booking.replace_asset', 'booking', ctx.b.code, reason.trim());
+    return json(detailOf(ctx.b, ctx.can, ctx.own));
+  }),
+  post('/bookings/:id/contact-notes', async ({ params, request }) => {
+    const ctx = bookingAccess(params.id);
+    if (!ctx.can('booking.read_all') || !ctx.can('rental.return_receive')) throw new Refused(403, 'identity.forbidden');
+    const { outcome, note = '' } = await request.json() as { outcome: ContactOutcome; note?: string };
+    if (outcome !== 'REACHED' && outcome !== 'UNREACHABLE') throw new Refused(400, 'validation_failed');
+    if (!contactable(ctx.b)) throw new Refused(409, 'rentals.contact_closed');
+    const saved: ContactNote = { id: `cn-${Date.now()}`, outcome, note: note.trim(), actor: ctx.user.full_name, at: new Date().toISOString() };
+    ctx.b.contact_notes = [...(ctx.b.contact_notes ?? []), saved];
+    audit(ctx.user.full_name, 'booking.note_contact', 'booking', ctx.b.code, outcome);
+    return json(saved, 201);
   }),
   post('/bookings/:id/confirm', ({ params }) => {
     const ctx = bookingAccess(params.id);
@@ -941,11 +983,14 @@ export const handlers: HttpHandler[] = [
     ]);
   }),
   get('/ops/alerts', () => {
-    requirePerm('booking.read_all', 'inventory.read');
-    const overdue = db.bookings.filter(isOverdue);
+    const { can } = requirePerm('booking.read_all', 'inventory.read');
+    const overdue = can('booking.read_all') ? db.bookings.filter(isOverdue) : [];
     return json({
-      overdue: overdue.map((b) => ({ booking: summaryOf(b), overdue_hours: Math.ceil((Date.now() - new Date(b.due_at).getTime()) / hour), items_out: b.items.filter((i) => i.state === 'WITH_CUSTOMER').length })),
-      conflicts: conflictsOf(),
+      overdue: overdue.map((b) => ({
+        booking: summaryOf(b), overdue_hours: Math.ceil((Date.now() - new Date(b.due_at).getTime()) / hour), items_out: b.items.filter((i) => i.state === 'WITH_CUSTOMER').length,
+        last_contact: lastContact(b, can),
+      })),
+      conflicts: conflictsOf(can),
     });
   }),
 

@@ -1,17 +1,17 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Modal, QueryState, ReasonDialog, useAction } from '../../components/feedback';
-import { Button, Card, DefinitionList, FormError, Notice, PageHeader, Skeleton, StatusBadge, btn } from '../../components/ui';
+import { QueryState, ReasonDialog, useAction } from '../../components/feedback';
+import { Button, Card, DefinitionList, Notice, PageHeader, Skeleton, StatusBadge, btn } from '../../components/ui';
 import { bookingApi, storeApi } from '../../lib/api/endpoints';
 import type { BookingDetail } from '../../lib/api/types';
 import { formatMoney } from '../../lib/format';
 import { bookingStatus, paymentState } from '../../lib/labels';
 import { DeliveryTracking } from '../bookings/delivery';
+import { RescheduleDialog } from '../bookings/late';
 import { ChangeDialog, ModificationCard, ModificationHistory } from '../bookings/modification';
 import { BookingLines, BookingStepper, FinanceSummary, HoldCountdown, PaymentHistory, TransitionList, scheduleFacts } from '../bookings/parts';
 import { PayOnline } from '../payment/PayOnline';
-import { StoreCalendarPicker } from '../shop/shared';
 
 export default function MyBooking() {
   const { id = '' } = useParams();
@@ -95,37 +95,5 @@ function CancelDialog({ booking, onClose }: { booking: BookingDetail; onClose: (
           )}
         </QueryState>
       )} />
-  );
-}
-
-function RescheduleDialog({ booking, onClose }: { booking: BookingDetail; onClose: () => void }) {
-  const [date, setDate] = useState<string>();
-  const [slot, setSlot] = useState<string>();
-  const calendar = useQuery({
-    queryKey: ['store-calendar', 'day', date],
-    queryFn: () => storeApi.calendar(date as string, date as string),
-    enabled: Boolean(date),
-  });
-  const slots = calendar.data?.days[0]?.slots ?? [];
-  const change = useAction(() => bookingApi.reschedule(booking.id, date as string, slot as string), {
-    inline: true, success: 'Đã đổi lịch thuê.', invalidate: [['bookings']], onSuccess: onClose,
-  });
-  return (
-    <Modal open title="Đổi lịch thuê" onClose={onClose}>
-      <div className="stack">
-        <p className="small muted">Giữ nguyên gói thuê. Nếu lịch mới không còn hàng, đơn giữ nguyên lịch cũ. Phí hủy vẫn tính theo ngày nhận sớm nhất của đơn, nên dời lịch không làm giảm phí.</p>
-        <StoreCalendarPicker value={date} onChange={(d) => { setDate(d); setSlot(undefined); }} />
-        {date && (
-          <div className="chip-group" role="radiogroup" aria-label="Khung giờ nhận">
-            {slots.map((s) => <button key={s.id} type="button" role="radio" className="chip" aria-checked={slot === s.id} onClick={() => setSlot(s.id)}>{s.label}</button>)}
-          </div>
-        )}
-        <FormError error={change.error} />
-        <div className="modal-actions">
-          <Button variant="ghost" onClick={onClose}>Quay lại</Button>
-          <Button disabled={!date || !slot} loading={change.isPending} onClick={() => change.mutate(undefined)}>Đổi lịch</Button>
-        </div>
-      </div>
-    </Modal>
   );
 }

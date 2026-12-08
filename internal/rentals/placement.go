@@ -238,8 +238,10 @@ func (b *Booking) demandsFor(l Line, s Schedule, f Fulfillment) ([]inventory.Dem
 // Changing package, size or bundle is not supported until re-pricing rules
 // are approved.
 type RescheduleRequest struct {
-	Actor     identity.Actor
-	Scope     identity.Scope
+	Actor identity.Actor
+	Scope identity.Scope
+	// Reason is required when staff move the booking (ScopeAny).
+	Reason    string
 	Schedule  Schedule
 	Calendar  *StoreCalendar
 	Inventory InventoryView
@@ -256,12 +258,18 @@ type Rescheduling struct {
 
 // Reschedule re-plans allocations for the new schedule, excluding the
 // booking's own current allocations. If the new schedule is unavailable the
-// booking is left untouched and keeps its existing reservation.
+// booking is left untouched and keeps its existing reservation. Staff may
+// also move a booking in preparation, e.g. when its asset broke and no other
+// is free (T02); it goes back to CONFIRMED, to be prepared again.
 func (b *Booking) Reschedule(req RescheduleRequest) (Rescheduling, error) {
 	if !req.Actor.IsUser() {
 		return Rescheduling{}, ErrActorRequired
 	}
-	if err := b.requireStatus(ActionReschedule, StatusPendingConfirmation, StatusConfirmed); err != nil {
+	allowed := []Status{StatusPendingConfirmation, StatusConfirmed}
+	if req.Scope == identity.ScopeAny {
+		allowed = append(allowed, StatusPreparing)
+	}
+	if err := b.requireStatus(ActionReschedule, allowed...); err != nil {
 		return Rescheduling{}, err
 	}
 	if b.OpenModification != "" {
@@ -273,6 +281,9 @@ func (b *Booking) Reschedule(req RescheduleRequest) (Rescheduling, error) {
 			return Rescheduling{}, fmt.Errorf("booking %s: %w", b.ID, ErrRescheduleCutoffPassed)
 		}
 	case identity.ScopeAny:
+		if strings.TrimSpace(req.Reason) == "" {
+			return Rescheduling{}, ErrReasonRequired
+		}
 	default:
 		return Rescheduling{}, domainerr.Invalid("scope", "required")
 	}
@@ -312,14 +323,21 @@ func (b *Booking) Reschedule(req RescheduleRequest) (Rescheduling, error) {
 			release = append(release, a.ID)
 		}
 	}
-	old := b.Schedule
+	old, from := b.Schedule, b.Status
 	b.Schedule, b.Fulfillment = req.Schedule, nf
 	if req.Schedule.PickupAt.Before(b.EarliestPickupAt) {
 		b.EarliestPickupAt = req.Schedule.PickupAt
 	}
+	if b.Status == StatusPreparing {
+		b.Status = StatusConfirmed
+	}
+	reason := fmt.Sprintf("from %s–%s", old.PickupAt.Format(time.RFC3339), old.DueAt.Format(time.RFC3339))
+	if r := strings.TrimSpace(req.Reason); r != "" && req.Scope == identity.ScopeAny {
+		reason += ": " + r
+	}
 	t := Transition{
-		BookingID: b.ID, Action: ActionReschedule, From: b.Status, To: b.Status, Actor: req.Actor, At: req.Now.UTC(),
-		Reason: fmt.Sprintf("from %s–%s", old.PickupAt.Format(time.RFC3339), old.DueAt.Format(time.RFC3339)),
+		BookingID: b.ID, Action: ActionReschedule, From: from, To: b.Status, Actor: req.Actor, At: req.Now.UTC(),
+		Reason: reason,
 	}
 	return Rescheduling{Transition: t, Release: release, Allocations: planned}, nil
 }

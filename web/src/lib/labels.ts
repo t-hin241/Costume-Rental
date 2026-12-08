@@ -1,6 +1,6 @@
 import type {
   AssessmentStatus, AssetAction, AssetStatus, AuditResult, BookingAction, BookingItemState, BookingStatus, Bucket,
-  CampaignStatus, CampaignType, CatalogStatus, ChangeKind, ChargeKind, Condition, DeliveryDirection, DeliveryFault, DeliveryStatus, FeeKind, FollowUp, FundsRequirement, LegMode,
+  CampaignStatus, ConflictKind, ContactOutcome, CampaignType, CatalogStatus, ChangeKind, ChargeKind, Condition, DeliveryDirection, DeliveryFault, DeliveryStatus, FeeKind, FollowUp, FundsRequirement, LegMode,
   ModificationAction, ModificationStatus, PaymentChannel, PaymentMethod, PaymentPurpose, PaymentState, PaymentStatus, RefundStatus, RetentionBlocker, Role, SupportStatus, SupportTopic, UserStatus,
   ReportGroup, RevenueCategory, RevenueMismatch, RevenueSource, ThresholdLevel, TxnKind,
 } from './api/types';
@@ -294,6 +294,17 @@ export const bookingActionLabel: Record<BookingAction, string> = {
   reschedule: 'Đổi lịch',
   modify: 'Đổi size, bộ hoặc gói',
   extend: 'Gia hạn thuê',
+  note_contact: 'Ghi liên hệ khách',
+};
+
+export const contactOutcome: Record<ContactOutcome, StatusLabel> = {
+  REACHED: { label: 'Đã liên hệ được', tone: 'success' },
+  UNREACHABLE: { label: 'Không liên lạc được', tone: 'warning' },
+};
+
+export const conflictKind: Record<ConflictKind, StatusLabel> = {
+  OVERDUE: { label: 'Trả trễ', tone: 'danger' },
+  LATE_DELIVERY: { label: 'Giao muộn', tone: 'warning' },
 };
 
 export const modificationStatus: Record<ModificationStatus, StatusLabel> = {

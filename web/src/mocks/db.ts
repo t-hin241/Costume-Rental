@@ -1,5 +1,5 @@
 import type {
-  AdminBundle, AdminItem, AdminUser, Asset, AssetAction, AssetHistoryEntry, AssetStatus, AuditEvent, BookingAction, BookingDetail, BookingItem,
+  AdminBundle, AdminItem, AdminUser, Asset, AssetAction, AssetHistoryEntry, AssetStatus, AuditEvent, BookingAction, BookingDetail, BookingItem, ContactNote, ItemAction,
   BookingLine, BookingStatus, BookingSummary, BookingTransition, Campaign, Category, Condition, FeeAssessment, FinanceRefund, Image, LegMode,
   Modification, ModificationAction, Money, OfferingCard, OfferingDetail, PaymentMethod, PaymentOption, PaymentSession, PaymentState, PermissionMatrix, PolicyDocument, RentalPackage, Role, StoreInfo, SupportRequest, Bucket, Variant,
 } from '../lib/api/types';
@@ -77,6 +77,8 @@ export interface MockBooking {
   modifications: Omit<Modification, 'actions' | 'requested_by'>[];
   /** Who asked for each change, by modification id. */
   requesters?: Record<string, { id: string; name: string }>;
+  /** Staff notes on reaching the customer, oldest first. */
+  contact_notes: ContactNote[];
 }
 
 export interface MockPaymentSession extends PaymentSession {
@@ -249,13 +251,13 @@ function seed(): MockDb {
       pickup_at: iso(pickup), earliest_pickup_at: iso(pickup), due_at: iso(pickup + pkg.duration_hours * hour),
       lines: [{ id: 'L1', kind: 'ITEM', offering_id: it.id, slug: it.slug, choice: { variant_id: variant.id, selections: {} }, name: it.name, image: it.images[0] ?? null,
         selection: `Size ${variant.size}`, quantity: 1, list_rent: vnd(rent), discount: vnd(0), rent: vnd(rent), security: vnd(deposit) }],
-      items: [{ asset_id: asset.id, asset_code: asset.code, asset_status: asset.status, line_id: 'L1', name: it.name, variant_label: `${variant.size} · ${variant.color}`, state: 'ALLOCATED', preexisting_issues: '', returned_at: null, conditions: [], inspection_notes: '' }],
+      items: [{ asset_id: asset.id, asset_code: asset.code, asset_status: asset.status, line_id: 'L1', name: it.name, variant_label: `${variant.size} · ${variant.color}`, state: 'ALLOCATED', preexisting_issues: '', returned_at: null, conditions: [], inspection_notes: '', allocation_id: `al-${code}-1`, actions: [] }],
       transitions: [{ action: 'booking.create', to: 'PENDING_CONFIRMATION', at: iso(createdAt), actor: 'Khách hàng', note: '' }],
       charges: [
         { id: `${code}-rent`, kind: 'RENT', amount: rent, reversed: false, reason: '' },
         { id: `${code}-sec`, kind: 'SECURITY_DEPOSIT', amount: deposit, reversed: false, reason: '' },
       ],
-      payments: [], refunds: [], fees: [], settled: false, modifications: [], ...over,
+      payments: [], refunds: [], fees: [], settled: false, modifications: [], contact_notes: [], ...over,
     };
     const paidAt = iso(Math.min(pickup - 60 * hour, now - 2 * hour));
     if (over.status !== 'PENDING_CONFIRMATION' && over.status !== 'EXPIRED') b.payments.push({ id: `${code}-p1`, method: 'BANK_TRANSFER', amount: reservation, bucket: 'RESERVATION', at: paidAt });
@@ -331,7 +333,7 @@ function seed(): MockDb {
 }
 
 // sessionStorage keeps the mock's state across reloads while developing.
-const storageKey = 'webee.mock.db.v3'; // v3: bookings carry their change requests
+const storageKey = 'webee.mock.db.v4'; // v4: allocations of items and staff contact notes
 
 function load(): MockDb {
   try {
@@ -498,12 +500,23 @@ export function actionsFor(b: MockBooking, can: (p: string) => boolean, own: boo
   add('cancel', preHandover && !pastNoShow && (can('booking.cancel_any') || (own && can('booking.cancel_own'))));
   add('no_show', preHandover && pastNoShow && can('booking.cancel_any'));
   const cutoff = new Date(b.pickup_at).getTime() - db.policy.booking.reschedule_cutoff_hours * hour;
-  add('reschedule', ['PENDING_CONFIRMATION', 'CONFIRMED'].includes(b.status) && (can('booking.reschedule_any') || (own && can('booking.reschedule_own') && Date.now() < cutoff)));
+  const staffMove = can('booking.reschedule_any') && !openModification(b);
+  add('reschedule', (['PENDING_CONFIRMATION', 'CONFIRMED'].includes(b.status) && (staffMove || (own && can('booking.reschedule_own') && Date.now() < cutoff)))
+    || (b.status === 'PREPARING' && staffMove));
   const mayModify = !openModification(b) && (can('booking.modify_any') || (own && can('booking.modify_own')));
   const before = own && !can('booking.modify_any') ? ['PENDING_CONFIRMATION', 'CONFIRMED'] : ['PENDING_CONFIRMATION', 'CONFIRMED', 'PREPARING'];
   add('modify', mayModify && before.includes(b.status));
   add('extend', mayModify && b.status === 'RENTED');
+  add('note_contact', contactable(b) && can('booking.read_all') && can('rental.return_receive'));
   return out;
+}
+
+export const contactable = (b: MockBooking) => ['PENDING_CONFIRMATION', 'CONFIRMED', 'PREPARING', 'RENTED', 'RETURN_INSPECTION'].includes(b.status);
+
+/** The mock's version of ItemActions: staff may swap an allocated asset before handover. */
+export function itemActions(b: MockBooking, can: (p: string) => boolean): ItemAction[] {
+  const before = ['PENDING_CONFIRMATION', 'CONFIRMED', 'PREPARING'].includes(b.status);
+  return before && !openModification(b) && can('rental.prepare') ? ['replace_asset'] : [];
 }
 
 export const openModification = (b: MockBooking) => b.modifications.find((m) => ['REQUESTED', 'QUOTED', 'AWAITING_PAYMENT'].includes(m.status));
@@ -530,7 +543,13 @@ export function modificationView(b: MockBooking, m: MockBooking['modifications']
 
 export function detailOf(b: MockBooking, can: (p: string) => boolean, own: boolean): BookingDetail {
   return {
-    ...summaryOf(b), handed_over_at: b.handed_over_at, returned_at: b.returned_at, policy_version: db.policy.version, lines: b.lines, items: b.items, transitions: [...b.transitions].reverse(),
+    ...summaryOf(b), handed_over_at: b.handed_over_at, returned_at: b.returned_at, policy_version: db.policy.version, lines: b.lines,
+    items: b.items.map((i) => {
+      const actions = i.state === 'ALLOCATED' ? itemActions(b, can) : [];
+      return { ...i, actions, allocation_id: actions.length > 0 ? i.allocation_id : null };
+    }),
+    contact_notes: can('booking.read_all') ? [...(b.contact_notes ?? [])].reverse() : [],
+    transitions: [...b.transitions].reverse(),
     finance: {
       ...financeOf(b),
       refunds: b.refunds.map((r) => ({

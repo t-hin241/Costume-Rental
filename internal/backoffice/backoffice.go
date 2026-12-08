@@ -152,14 +152,29 @@ type OverdueAlert struct {
 	Booking  rentalsapp.Summary
 	Hours    int
 	ItemsOut int
+	// LastContact is staff's newest note on reaching the customer.
+	LastContact *rentalsapp.ContactNoteView
 }
 
-// ConflictAlert is an overdue item another booking is waiting for.
+// ConflictAlert is an overdue item another booking is waiting for, or, when
+// Delayed, an item a late delivery needs past its block (decision D42).
 type ConflictAlert struct {
-	Overdue    rentalsapp.Summary
-	AssetCode  string
-	ItemName   string
-	Endangered []rentalsapp.Summary
+	Overdue     rentalsapp.Summary
+	Delayed     bool
+	AssetCode   string
+	ItemName    string
+	LastContact *rentalsapp.ContactNoteView
+	Endangered  []EndangeredBooking
+}
+
+// EndangeredBooking is a booking waiting for the asset of a conflict, with the
+// allocation staff may move to another asset (Actions) and their newest
+// contact note.
+type EndangeredBooking struct {
+	Booking      rentalsapp.Summary
+	AllocationID inventory.AllocationID
+	Actions      []rentals.ItemAction
+	LastContact  *rentalsapp.ContactNoteView
 }
 
 // Alerts is what needs attention.
@@ -207,12 +222,53 @@ func (s *Service) Alerts(ctx context.Context, p identity.Principal) (Alerts, err
 		if !canBookings {
 			a.Overdue.Customer = identity.Contact{}
 			for i := range a.Endangered {
-				a.Endangered[i].Customer = identity.Contact{}
+				a.Endangered[i].Booking.Customer = identity.Contact{}
 			}
 		}
 		out.Conflicts = append(out.Conflicts, a)
 	}
+	if canBookings {
+		if err := s.lastContacts(ctx, p, &out); err != nil {
+			return Alerts{}, err
+		}
+	}
 	return out, nil
+}
+
+// lastContacts adds staff's newest contact note to every booking of the
+// alerts.
+func (s *Service) lastContacts(ctx context.Context, p identity.Principal, a *Alerts) error {
+	var ids []rentals.BookingID
+	for _, o := range a.Overdue {
+		ids = append(ids, o.Booking.Booking.ID)
+	}
+	for _, c := range a.Conflicts {
+		ids = append(ids, c.Overdue.Booking.ID)
+		for _, e := range c.Endangered {
+			ids = append(ids, e.Booking.Booking.ID)
+		}
+	}
+	notes, err := s.rentals.LatestContactNotes(ctx, p, ids)
+	if err != nil {
+		return err
+	}
+	last := func(id rentals.BookingID) *rentalsapp.ContactNoteView {
+		if n, ok := notes[id]; ok {
+			return &n
+		}
+		return nil
+	}
+	for i := range a.Overdue {
+		a.Overdue[i].LastContact = last(a.Overdue[i].Booking.Booking.ID)
+	}
+	for i := range a.Conflicts {
+		c := &a.Conflicts[i]
+		c.LastContact = last(c.Overdue.Booking.ID)
+		for j := range c.Endangered {
+			c.Endangered[j].LastContact = last(c.Endangered[j].Booking.Booking.ID)
+		}
+	}
+	return nil
 }
 
 func itemsOut(b *rentals.Booking) int {
@@ -242,7 +298,16 @@ func (s *Service) conflict(ctx context.Context, p identity.Principal, c inventor
 	if err != nil {
 		return ConflictAlert{}, err
 	}
-	return ConflictAlert{Overdue: rows[0], AssetCode: assets[c.Overdue.AssetID].Code, ItemName: variants[c.Overdue.VariantID].ItemName, Endangered: rows[1:]}, nil
+	endangered := make([]EndangeredBooking, len(c.Endangered))
+	for i, e := range c.Endangered {
+		row := rows[i+1]
+		endangered[i] = EndangeredBooking{Booking: row}
+		if actions := row.Booking.ItemActions(p); len(actions) > 0 {
+			endangered[i].AllocationID, endangered[i].Actions = e.ID, actions
+		}
+	}
+	return ConflictAlert{Overdue: rows[0], Delayed: c.Delayed, AssetCode: assets[c.Overdue.AssetID].Code,
+		ItemName: variants[c.Overdue.VariantID].ItemName, Endangered: endangered}, nil
 }
 
 // AuditPage is one page of the audit log with who acted.

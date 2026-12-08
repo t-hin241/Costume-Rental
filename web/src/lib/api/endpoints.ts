@@ -1,6 +1,6 @@
 import { api } from './client';
 import type {
-  AdminBundle, AdminItem, AdminUser, Asset, AssetAction, AssetHistoryEntry, AssetStatus, AuditEvent, Availability, BookingDetail,
+  AdminBundle, AdminItem, AdminUser, Asset, AssetAction, AssetHistoryEntry, AssetStatus, AuditEvent, Availability, BookingDetail, ContactNote, ContactOutcome,
   BookingInput, BookingStatus, BookingSummary, Bucket, Campaign, CancellationPreview, Category, Condition, Dashboard, DeliveryFault, DeliveryStatus,
   DeliveryTask, FeeAssessment, FeeKind, FollowUp, LegMode,
   FulfillmentOptions, LoginResult, MFAEnrollment, Modification, ModificationInput, Money, OfferingDetail, OfferingKind, OfferingPage, OpsAlerts, OpsOverview, Page,
@@ -132,8 +132,13 @@ export const bookingApi = {
     api<CancellationPreview>(`${booking(id)}/cancellation-preview`, { query: { reason } }),
   cancel: (id: string, reason: 'CUSTOMER_REQUEST' | 'NO_SHOW' | 'STAFF_DECISION', note: string) =>
     api<BookingDetail>(`${booking(id)}/cancel`, { method: 'POST', body: { reason, note } }),
-  reschedule: (id: string, pickup_date: string, slot_id: string) =>
-    api<BookingDetail>(`${booking(id)}/reschedule`, { method: 'POST', body: { pickup_date, slot_id } }),
+  /** `reason` is required when staff move the booking. */
+  reschedule: (id: string, pickup_date: string, slot_id: string, reason?: string) =>
+    api<BookingDetail>(`${booking(id)}/reschedule`, { method: 'POST', body: { pickup_date, slot_id, ...(reason ? { reason } : {}) } }),
+  replaceAsset: (id: string, allocationId: string, reason: string) =>
+    api<BookingDetail>(`${booking(id)}/allocations/${encodeURIComponent(allocationId)}/replace`, { method: 'POST', body: { reason } }),
+  noteContact: (id: string, outcome: ContactOutcome, note: string) =>
+    api<ContactNote>(`${booking(id)}/contact-notes`, { method: 'POST', body: { outcome, note } }),
   confirm: (id: string) => api<BookingDetail>(`${booking(id)}/confirm`, { method: 'POST' }),
   startPreparation: (id: string) => api<BookingDetail>(`${booking(id)}/start-preparation`, { method: 'POST' }),
   handover: (id: string, body: HandoverInput) => api<BookingDetail>(`${booking(id)}/handover`, { method: 'POST', body }),

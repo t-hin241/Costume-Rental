@@ -76,6 +76,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/bookings/{id}/cancellation-preview", s.authed(s.cancellationPreview))
 	mux.HandleFunc("POST /api/v1/bookings/{id}/cancel", s.authed(s.cancelBooking))
 	mux.HandleFunc("POST /api/v1/bookings/{id}/reschedule", s.authed(s.rescheduleBooking))
+	mux.HandleFunc("POST /api/v1/bookings/{id}/allocations/{allocation}/replace", s.authed(s.replaceAsset))
+	mux.HandleFunc("POST /api/v1/bookings/{id}/contact-notes", s.authed(s.noteContact))
 	mux.HandleFunc("POST /api/v1/bookings/{id}/confirm", s.authed(s.confirmBooking))
 	mux.HandleFunc("POST /api/v1/bookings/{id}/start-preparation", s.authed(s.startPreparation))
 	mux.HandleFunc("POST /api/v1/bookings/{id}/handover", s.authed(s.handover))

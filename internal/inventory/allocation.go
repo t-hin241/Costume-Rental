@@ -64,6 +64,11 @@ type Allocation struct {
 	// ExtendsAllocation marks a tentative hold that only covers the extra
 	// time an existing allocation of the same asset will be reblocked to.
 	ExtendsAllocation AllocationID
+	// NeededUntil is set while the asset has to stay out past Block (a late
+	// delivery moved the due time, decision D42) but another booking holds
+	// that time. It blocks new bookings like Block does and marks the
+	// bookings in the way as endangered (Endangered).
+	NeededUntil *time.Time
 }
 
 var ErrInvalidReblock = domainerr.New(domainerr.KindInvalid, "inventory.invalid_reblock", "the new block must keep the handover time inside it")
@@ -108,20 +113,24 @@ func (a *Allocation) Reblock(block period.Range) error {
 		return fmt.Errorf("allocation %s: %w", a.ID, ErrInvalidReblock)
 	}
 	a.Block = block
+	if a.NeededUntil != nil && !a.NeededUntil.After(block.End()) {
+		a.NeededUntil = nil
+	}
 	return nil
 }
 
 // Extend moves the end of an in-use allocation later when the asset has to
 // stay out longer than booked, e.g. a late courier delivery moved the due time
 // (decision D42). When another active allocation of the asset overlaps the
-// extra time nothing changes and those allocations are returned, to be handled
-// like a late return (OverdueConflicts). The asset is never double-allocated
-// either way: an in-use asset blocks every later range until it is back.
-// others must be read under the asset lock.
+// extra time the block stays, the time is kept in NeededUntil and those
+// allocations are returned, to be handled like a late return (Endangered).
+// The asset is never double-allocated either way. others must be read under
+// the asset lock; the caller persists a either way.
 func (a *Allocation) Extend(end time.Time, others []Allocation) ([]Allocation, error) {
 	if a.Status != AllocationActive || a.Tentative() || !a.InUse() {
 		return nil, fmt.Errorf("allocation %s: %w", a.ID, ErrAllocationNotActive)
 	}
+	a.NeededUntil = nil
 	if !end.After(a.Block.End()) {
 		return nil, nil
 	}
@@ -136,6 +145,8 @@ func (a *Allocation) Extend(end time.Time, others []Allocation) ([]Allocation, e
 		}
 	}
 	if len(conflicts) > 0 {
+		t := end.UTC()
+		a.NeededUntil = &t
 		return conflicts, nil
 	}
 	block, err := period.New(a.Block.Start(), end)
@@ -151,9 +162,19 @@ func (a Allocation) InUse() bool {
 	return a.HandedOverAt != nil && a.ReturnedAt == nil
 }
 
+// NeededEnd is when the asset is due back with its turnaround: the end of
+// Block, or NeededUntil when a late delivery needs longer.
+func (a Allocation) NeededEnd() time.Time {
+	if a.InUse() && a.NeededUntil != nil && a.NeededUntil.After(a.Block.End()) {
+		return *a.NeededUntil
+	}
+	return a.Block.End()
+}
+
 // Blocks reports whether this allocation prevents using its asset during r.
 // An asset still with the customer after its block ended (late return) blocks
 // every later range until it is returned, so it can never be double-allocated.
+// The time a late delivery still needs (NeededUntil) blocks as well.
 func (a Allocation) Blocks(r period.Range, now time.Time) bool {
 	if a.Status != AllocationActive {
 		return false
@@ -161,7 +182,7 @@ func (a Allocation) Blocks(r period.Range, now time.Time) bool {
 	if a.InUse() && !now.Before(a.Block.End()) {
 		return r.End().After(a.Block.Start())
 	}
-	return a.Block.Overlaps(r)
+	return r.Start().Before(a.NeededEnd()) && r.End().After(a.Block.Start())
 }
 
 // Release frees the allocation before handover (cancel, expiry, payment
@@ -261,4 +282,32 @@ func OverdueConflicts(overdue Allocation, others []Allocation, now time.Time, ho
 	}
 	slices.SortFunc(out, func(x, y Allocation) int { return x.Block.Start().Compare(y.Block.Start()) })
 	return out
+}
+
+// Endangered lists the upcoming allocations an in-use asset may not be back
+// for. While a late delivery's extra time runs (until NeededEnd) those are
+// the ones that overlap it, and delayed is true; once the asset is overdue
+// they are its OverdueConflicts. An asset on time endangers nothing.
+func Endangered(a Allocation, others []Allocation, now time.Time, horizon time.Duration) (out []Allocation, delayed bool) {
+	if !a.InUse() || a.Status != AllocationActive {
+		return nil, false
+	}
+	end := a.NeededEnd()
+	if !now.Before(end) {
+		return OverdueConflicts(a, others, now, horizon), false
+	}
+	if !end.After(a.Block.End()) {
+		return nil, false
+	}
+	extra, err := period.New(a.Block.End(), end)
+	if err != nil {
+		return nil, false
+	}
+	for _, o := range others {
+		if o.ID != a.ID && o.AssetID == a.AssetID && o.Status == AllocationActive && o.HandedOverAt == nil && o.Block.Overlaps(extra) {
+			out = append(out, o)
+		}
+	}
+	slices.SortFunc(out, func(x, y Allocation) int { return x.Block.Start().Compare(y.Block.Start()) })
+	return out, true
 }

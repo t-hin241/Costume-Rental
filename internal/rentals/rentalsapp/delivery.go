@@ -487,10 +487,10 @@ func (s *Service) extendDelayed(ctx context.Context, q postgres.Querier, b *rent
 		if err != nil {
 			return err
 		}
+		if err := inventorypg.UpdateAllocation(ctx, q, allocs[i]); err != nil {
+			return err
+		}
 		if len(conflicts) == 0 {
-			if err := inventorypg.UpdateAllocation(ctx, q, allocs[i]); err != nil {
-				return err
-			}
 			continue
 		}
 		refs := map[string]string{"booking_id": string(b.ID), "asset_id": string(allocs[i].AssetID)}

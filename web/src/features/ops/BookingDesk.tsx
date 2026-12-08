@@ -10,12 +10,13 @@ import {
   assessmentStatus, assetStatus, bookingActionLabel, bookingItemState, bookingStatus, bucket, condition, feeKind, paymentMethod, paymentState,
 } from '../../lib/labels';
 import { DeliveryPanel } from '../bookings/delivery';
+import { ContactNoteDialog, ContactNotes, RescheduleDialog, ReplaceAssetDialog } from '../bookings/late';
 import { ChangeDialog, ModificationCard, ModificationHistory } from '../bookings/modification';
 import { BookingLines, BookingStepper, ChargeList, FinanceSummary, HoldCountdown, PaymentRows, RefundRow, TransitionList, scheduleFacts } from '../bookings/parts';
 
 type Dialog =
-  | { kind: 'handover' | 'return' | 'inspect' | 'fee' | 'payment' | 'cancel' | 'no_show' | 'modify' | 'extend' }
-  | { kind: 'lost'; item: BookingItem }
+  | { kind: 'handover' | 'return' | 'inspect' | 'fee' | 'payment' | 'cancel' | 'no_show' | 'modify' | 'extend' | 'reschedule' | 'note_contact' }
+  | { kind: 'lost' | 'replace'; item: BookingItem }
   | { kind: 'fee_decision'; fee: FeeAssessment; action: FeeAction }
   | { kind: 'refund_reject' | 'refund_payout'; refund: FinanceRefund }
   | null;
@@ -26,7 +27,7 @@ const feeActionLabel: Record<FeeAction, string> = { approve: 'Duyệt', reject: 
 const feeDecision: Record<FeeAction, 'APPROVE' | 'REJECT' | 'WAIVE'> = { approve: 'APPROVE', reject: 'REJECT', waive: 'WAIVE' };
 
 const primaryActions: BookingAction[] = ['confirm', 'start_preparation', 'handover', 'record_return', 'inspect', 'record_payment', 'settle', 'complete'];
-const secondaryActions: BookingAction[] = ['extend', 'modify', 'propose_fee', 'no_show', 'cancel'];
+const secondaryActions: BookingAction[] = ['note_contact', 'extend', 'modify', 'reschedule', 'propose_fee', 'no_show', 'cancel'];
 
 export default function BookingDesk() {
   const { id = '' } = useParams();
@@ -65,9 +66,10 @@ function Desk({ booking }: { booking: BookingDetail }) {
     no_show: () => setDialog({ kind: 'no_show' }),
     report_missing: () => undefined,
     confirm_lost: () => undefined,
-    reschedule: () => undefined,
+    reschedule: () => setDialog({ kind: 'reschedule' }),
     modify: () => setDialog({ kind: 'modify' }),
     extend: () => setDialog({ kind: 'extend' }),
+    note_contact: () => setDialog({ kind: 'note_contact' }),
   };
   const busy = confirm.isPending || prepare.isPending || settle.isPending || complete.isPending;
   const main = primaryActions.filter(has);
@@ -123,10 +125,18 @@ function Desk({ booking }: { booking: BookingDetail }) {
                     {has('confirm_lost') && item.state === 'MISSING_PENDING' && (
                       <Button variant="ghost" size="sm" onClick={() => setDialog({ kind: 'lost', item })}>Xác nhận mất</Button>
                     )}
+                    {item.allocation_id && item.actions.includes('replace_asset') && (
+                      <Button variant="ghost" size="sm" onClick={() => setDialog({ kind: 'replace', item })}>Đổi tài sản</Button>
+                    )}
                   </div>
                 </div>
               ))}
             </Card>
+            {(booking.contact_notes.length > 0 || has('note_contact')) && (
+              <Card title="Liên hệ khách">
+                <ContactNotes notes={booking.contact_notes} />
+              </Card>
+            )}
             {(booking.outbound === 'COURIER' || booking.return === 'COURIER') && <DeliveryPanel bookingId={booking.id} />}
             <Card title="Trang phục đã đặt"><BookingLines booking={booking} /></Card>
             {booking.fees.length > 0 && (
@@ -182,6 +192,11 @@ function Desk({ booking }: { booking: BookingDetail }) {
       {(dialog?.kind === 'modify' || dialog?.kind === 'extend') && <ChangeDialog booking={booking} mode={dialog.kind} staff onClose={close} />}
       {(dialog?.kind === 'cancel' || dialog?.kind === 'no_show') && <CancelDialog booking={booking} noShow={dialog.kind === 'no_show'} onClose={close} />}
       {dialog?.kind === 'lost' && <LostDialog booking={booking} item={dialog.item} onClose={close} />}
+      {dialog?.kind === 'replace' && dialog.item.allocation_id && (
+        <ReplaceAssetDialog bookingId={booking.id} allocationId={dialog.item.allocation_id} label={`${dialog.item.name} ${dialog.item.variant_label} (${dialog.item.asset_code})`} onClose={close} />
+      )}
+      {dialog?.kind === 'reschedule' && <RescheduleDialog booking={booking} staff onClose={close} />}
+      {dialog?.kind === 'note_contact' && <ContactNoteDialog bookingId={booking.id} onClose={close} />}
       {dialog?.kind === 'fee_decision' && <FeeDecisionDialog booking={booking} fee={dialog.fee} action={dialog.action} onClose={close} />}
       {dialog?.kind === 'refund_reject' && <RefundRejectDialog booking={booking} refund={dialog.refund} onClose={close} />}
       {dialog?.kind === 'refund_payout' && <RefundPayoutDialog booking={booking} refund={dialog.refund} onClose={close} />}

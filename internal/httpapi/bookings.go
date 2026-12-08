@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"webee_rentor/internal/catalog"
 	"webee_rentor/internal/catalog/catalogpg"
@@ -163,6 +164,10 @@ type bookingItem struct {
 	ReturnedAt  *time.Time                  `json:"returned_at"`
 	Conditions  []rentals.Condition         `json:"conditions"`
 	Notes       string                      `json:"inspection_notes"`
+	// AllocationID is set when Actions offers something to do with the
+	// allocated asset (replace_asset).
+	AllocationID *string              `json:"allocation_id"`
+	Actions      []rentals.ItemAction `json:"actions"`
 }
 
 type transitionDTO struct {
@@ -305,6 +310,8 @@ type bookingDetail struct {
 	PaymentOptions []any                   `json:"payment_options"`
 	// Modification is the change waiting for a decision, if any.
 	Modification *modificationDTO `json:"modification"`
+	// ContactNotes are staff notes on reaching the customer; staff only.
+	ContactNotes []contactNoteDTO `json:"contact_notes"`
 }
 
 func detailOf(d rentalsapp.Detail) bookingDetail {
@@ -323,9 +330,15 @@ func detailOf(d rentalsapp.Detail) bookingDetail {
 				ListRent: moneyOf(l.ListRent), Discount: moneyOf(l.Discount), Rent: moneyOf(l.RentAmount), Security: moneyOf(l.DepositAmount)}
 		}),
 		Items: mapped(d.Items, func(i rentalsapp.ItemView) bookingItem {
-			return bookingItem{AssetID: i.AssetID, AssetCode: i.AssetCode, AssetStatus: i.AssetStatus, LineID: i.LineID, Name: i.Variant.ItemName, Variant: variantLabel(i.Variant),
-				State: i.State, Preexisting: i.Preexisting, ReturnedAt: timePtr(i.ReturnedAt), Conditions: nonNil(i.Conditions), Notes: i.Notes}
+			item := bookingItem{AssetID: i.AssetID, AssetCode: i.AssetCode, AssetStatus: i.AssetStatus, LineID: i.LineID, Name: i.Variant.ItemName, Variant: variantLabel(i.Variant),
+				State: i.State, Preexisting: i.Preexisting, ReturnedAt: timePtr(i.ReturnedAt), Conditions: nonNil(i.Conditions), Notes: i.Notes,
+				Actions: nonNil(i.Actions)}
+			if len(i.Actions) > 0 {
+				item.AllocationID = jsonNull(string(i.AllocationID))
+			}
+			return item
 		}),
+		ContactNotes: mapped(d.ContactNotes, contactNoteOf),
 		Transitions: mapped(d.Transitions, func(t rentalsapp.TransitionView) transitionDTO {
 			return transitionDTO{Action: t.Action, To: t.To, At: t.At, Actor: t.Actor, Note: t.Note}
 		}),
@@ -517,13 +530,18 @@ func (s *Server) rescheduleBooking(w http.ResponseWriter, r *http.Request, p ide
 	type body struct {
 		PickupDate string `json:"pickup_date"`
 		SlotID     string `json:"slot_id"`
+		// Reason is required when staff move the booking.
+		Reason string `json:"reason"`
 	}
 	withBody(s, w, r, p, func(id rentals.BookingID, in body) error {
 		date, err := parseDate(in.PickupDate, "pickup_date")
 		if err != nil {
 			return err
 		}
-		_, err = s.svc.Rentals.Reschedule(r.Context(), p, id, rentalsapp.RescheduleInput{PickupDate: date, SlotID: in.SlotID})
+		if utf8.RuneCountInString(in.Reason) > maxReasonLength {
+			return domainerr.Invalid("reason", "too long")
+		}
+		_, err = s.svc.Rentals.Reschedule(r.Context(), p, id, rentalsapp.RescheduleInput{PickupDate: date, SlotID: in.SlotID, Reason: in.Reason})
 		return err
 	})
 }

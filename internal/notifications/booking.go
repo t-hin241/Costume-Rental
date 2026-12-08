@@ -36,7 +36,7 @@ func NewBookingMail(q *Queue, shopName string, emailOf func(ctx context.Context,
 }
 
 // BookingChanged sends the email for a booking event. Events without a
-// template send nothing.
+// template send nothing. For a reschedule, deadline is the new pickup time.
 func (m *BookingMail) BookingChanged(ctx context.Context, customer identity.UserID, code string, action rentals.Action, deadline time.Time) error {
 	subject, body := "", ""
 	switch action {
@@ -51,6 +51,9 @@ func (m *BookingMail) BookingChanged(ctx context.Context, customer identity.User
 		body = fmt.Sprintf("Đơn %s còn món chưa được trả. Vui lòng tìm lại và liên hệ cửa hàng trước %s (giờ Việt Nam).\n", code, deadline.In(m.loc).Format("15:04 02/01/2006"))
 	case rentals.ActionComplete:
 		subject, body = "Đơn đã hoàn tất", fmt.Sprintf("Đơn %s đã hoàn tất. Cảm ơn bạn đã thuê tại %s.\n", code, m.shop)
+	case rentals.ActionReschedule:
+		subject = "Cửa hàng đã đổi lịch đơn thuê"
+		body = fmt.Sprintf("Cửa hàng đã đổi lịch đơn %s. Lịch nhận mới: %s (giờ Việt Nam). Vui lòng xem chi tiết trên trang đơn thuê.\n", code, deadline.In(m.loc).Format("15:04 02/01/2006"))
 	default:
 		return nil
 	}

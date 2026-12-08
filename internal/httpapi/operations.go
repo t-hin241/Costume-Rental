@@ -88,22 +88,42 @@ func (s *Server) opsAlerts(w http.ResponseWriter, r *http.Request, p identity.Pr
 		return
 	}
 	type overdueDTO struct {
-		Booking      bookingSummary `json:"booking"`
-		OverdueHours int            `json:"overdue_hours"`
-		ItemsOut     int            `json:"items_out"`
+		Booking      bookingSummary  `json:"booking"`
+		OverdueHours int             `json:"overdue_hours"`
+		ItemsOut     int             `json:"items_out"`
+		LastContact  *contactNoteDTO `json:"last_contact"`
+	}
+	type endangeredDTO struct {
+		Booking      bookingSummary       `json:"booking"`
+		AllocationID *string              `json:"allocation_id"`
+		Actions      []rentals.ItemAction `json:"actions"`
+		LastContact  *contactNoteDTO      `json:"last_contact"`
 	}
 	type conflictDTO struct {
-		OverdueBooking bookingSummary   `json:"overdue_booking"`
-		AssetCode      string           `json:"asset_code"`
-		ItemName       string           `json:"item_name"`
-		Endangered     []bookingSummary `json:"endangered"`
+		// Kind is OVERDUE (a late return) or LATE_DELIVERY (a late courier
+		// delivery needs the asset past its block, decision D42).
+		Kind           string          `json:"kind"`
+		OverdueBooking bookingSummary  `json:"overdue_booking"`
+		AssetCode      string          `json:"asset_code"`
+		ItemName       string          `json:"item_name"`
+		LastContact    *contactNoteDTO `json:"last_contact"`
+		Endangered     []endangeredDTO `json:"endangered"`
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"overdue": mapped(a.Overdue, func(o backoffice.OverdueAlert) overdueDTO {
-			return overdueDTO{Booking: summaryOf(o.Booking), OverdueHours: o.Hours, ItemsOut: o.ItemsOut}
+			return overdueDTO{Booking: summaryOf(o.Booking), OverdueHours: o.Hours, ItemsOut: o.ItemsOut, LastContact: contactNotePtr(o.LastContact)}
 		}),
 		"conflicts": mapped(a.Conflicts, func(c backoffice.ConflictAlert) conflictDTO {
-			return conflictDTO{OverdueBooking: summaryOf(c.Overdue), AssetCode: c.AssetCode, ItemName: c.ItemName, Endangered: mapped(c.Endangered, summaryOf)}
+			kind := "OVERDUE"
+			if c.Delayed {
+				kind = "LATE_DELIVERY"
+			}
+			return conflictDTO{Kind: kind, OverdueBooking: summaryOf(c.Overdue), AssetCode: c.AssetCode, ItemName: c.ItemName,
+				LastContact: contactNotePtr(c.LastContact),
+				Endangered: mapped(c.Endangered, func(e backoffice.EndangeredBooking) endangeredDTO {
+					return endangeredDTO{Booking: summaryOf(e.Booking), AllocationID: jsonNull(string(e.AllocationID)),
+						Actions: nonNil(e.Actions), LastContact: contactNotePtr(e.LastContact)}
+				})}
 		}),
 	})
 }

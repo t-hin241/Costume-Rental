@@ -2,12 +2,15 @@ package rentalsapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"webee_rentor/internal/audit"
+	"webee_rentor/internal/audit/auditpg"
 	"webee_rentor/internal/businesstime"
 	"webee_rentor/internal/identity"
 	"webee_rentor/internal/inventory"
@@ -116,6 +119,8 @@ func (s *Service) ExpireHolds(ctx context.Context, limit int) (int, error) {
 type RescheduleInput struct {
 	PickupDate businesstime.Date
 	SlotID     string
+	// Reason is required when staff move the booking.
+	Reason string
 }
 
 // Reschedule moves the booking and re-allocates in one transaction: the new
@@ -137,7 +142,7 @@ func (s *Service) Reschedule(ctx context.Context, p identity.Principal, id renta
 			return nil, err
 		}
 		r, err := b.Reschedule(rentals.RescheduleRequest{
-			Actor: p.Actor(), Scope: scope, Schedule: schedule, Calendar: cfg.calendar, Inventory: view, Now: now,
+			Actor: p.Actor(), Scope: scope, Reason: in.Reason, Schedule: schedule, Calendar: cfg.calendar, Inventory: view, Now: now,
 		})
 		if err != nil {
 			return nil, err
@@ -388,7 +393,7 @@ func (s *Service) leaveInspection(ctx context.Context, q postgres.Querier, b *re
 // same variant before handover, e.g. it was damaged in the meantime. If no
 // other asset is free the booking keeps its allocation.
 func (s *Service) ReplaceAsset(ctx context.Context, p identity.Principal, id rentals.BookingID, allocation inventory.AllocationID, reason string) (*rentals.Booking, error) {
-	return s.mutate(ctx, p, id, rentals.ActionReplaceAsset, func(tx pgx.Tx, b *rentals.Booking, _ identity.Scope, now time.Time) ([]rentals.Transition, error) {
+	b, err := s.mutate(ctx, p, id, rentals.ActionReplaceAsset, func(tx pgx.Tx, b *rentals.Booking, _ identity.Scope, now time.Time) ([]rentals.Transition, error) {
 		cfg, err := s.config(ctx, tx)
 		if err != nil {
 			return nil, err
@@ -410,6 +415,51 @@ func (s *Service) ReplaceAsset(ctx context.Context, p identity.Principal, id ren
 		}
 		return []rentals.Transition{r.Transition}, inventorypg.InsertAllocations(ctx, tx, allocs)
 	})
+	if errors.Is(err, inventory.ErrInsufficientInventory) {
+		// No other asset of the variant is ready and free, or a booking
+		// placed at the same moment took the last one.
+		return nil, fmt.Errorf("%w: %w", rentals.ErrNoReplacement, err)
+	}
+	return b, err
+}
+
+// MaxContactNotes is how many contact notes a booking shows.
+const MaxContactNotes = 20
+
+// NoteContact records staff reaching, or trying to reach, the customer of a
+// booking (T02). The booking is locked so the note cannot land on a booking
+// that ends at the same moment; it does not change. The audit event says who
+// and the outcome, never the note text, which may hold personal data.
+func (s *Service) NoteContact(ctx context.Context, p identity.Principal, id rentals.BookingID, outcome rentals.ContactOutcome, note string) (ContactNoteView, error) {
+	var out rentals.ContactNote
+	err := postgres.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+		b, _, err := rentalspg.LoadBooking(ctx, tx, id, true)
+		if err != nil {
+			return err
+		}
+		now := s.now().UTC()
+		n, err := b.NoteContact(p, rentals.ContactNoteID(s.newID()), outcome, note, now)
+		if err != nil {
+			return err
+		}
+		if err := rentalspg.InsertContactNote(ctx, tx, n); err != nil {
+			return err
+		}
+		out = n
+		return auditpg.Append(ctx, tx, audit.Event{
+			ID: s.newID(), OccurredAt: now, Actor: n.Actor, Action: string(rentals.ActionNoteContact),
+			ResourceType: "booking", ResourceID: string(b.ID), Result: audit.ResultSuccess,
+			References: map[string]string{"contact_note_id": string(n.ID), "outcome": string(n.Outcome)},
+		})
+	})
+	if err != nil {
+		return ContactNoteView{}, fmt.Errorf("note contact on booking %s: %w", id, err)
+	}
+	named, err := s.nameContactNotes(ctx, []rentals.ContactNote{out})
+	if err != nil {
+		return ContactNoteView{ContactNote: out}, nil // stored; only the name is missing
+	}
+	return named[0], nil
 }
 
 // ReportMissing marks an item that did not come back as missing-pending; the

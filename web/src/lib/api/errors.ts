@@ -70,6 +70,8 @@ const messages: Record<string, string> = {
   'rentals.verification_window_open': 'Chưa hết thời hạn xác minh món bị thiếu.',
   'rentals.not_settled': 'Cần đối soát xong tiền thuê, tiền bảo đảm và khoản hoàn trước khi hoàn tất.',
   'rentals.reason_required': 'Vui lòng nhập lý do.',
+  'rentals.no_replacement_asset': 'Không còn tài sản cùng size sẵn sàng cho lịch của đơn. Hãy đổi size (sửa đơn, lỗi do cửa hàng), đổi lịch hoặc hủy đơn.',
+  'rentals.contact_closed': 'Đơn đã kết thúc, không cần ghi liên hệ nữa.',
   'rentals.fee_not_allowed': 'Kết quả kiểm tra hoặc tình trạng món không cho phép tính khoản phí này.',
   'rentals.duplicate_fee': 'Món này đã có khoản phí cho cùng thiệt hại.',
   'rentals.evidence_required': 'Khoản phí này cần có bằng chứng.',

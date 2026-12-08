@@ -369,7 +369,9 @@ export type BookingAction =
   /** Ask to change size, bundle or package before handover. */
   | 'modify'
   /** Ask to extend a rented booking. */
-  | 'extend';
+  | 'extend'
+  /** Staff: record reaching, or trying to reach, the customer. */
+  | 'note_contact';
 
 export interface CustomerRef {
   id: string;
@@ -449,6 +451,24 @@ export interface BookingItem {
   returned_at: string | null;
   conditions: Condition[];
   inspection_notes: string;
+  /** Set when `actions` offers something for the allocated asset. */
+  allocation_id: string | null;
+  /** What the caller may do with this unit now, decided by the backend. */
+  actions: ItemAction[];
+}
+
+/** `replace_asset`: swap the allocated asset for another ready one of the same size. */
+export type ItemAction = 'replace_asset';
+
+export type ContactOutcome = 'REACHED' | 'UNREACHABLE';
+
+/** A staff note on reaching the customer; staff only. */
+export interface ContactNote {
+  id: string;
+  outcome: ContactOutcome;
+  note: string;
+  actor: string;
+  at: string;
 }
 
 export interface BookingTransition {
@@ -583,6 +603,8 @@ export interface BookingDetail extends BookingSummary {
   payment_options: PaymentOption[];
   /** The change waiting for a decision, if any. */
   modification: Modification | null;
+  /** Staff notes on reaching the customer, newest first; empty for customers. */
+  contact_notes: ContactNote[];
 }
 
 export type ModificationStatus = 'REQUESTED' | 'QUOTED' | 'AWAITING_PAYMENT' | 'CONFIRMED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED';
@@ -699,13 +721,27 @@ export interface OverdueAlert {
   booking: BookingSummary;
   overdue_hours: number;
   items_out: number;
+  last_contact: ContactNote | null;
 }
 
+export interface EndangeredBooking {
+  booking: BookingSummary;
+  /** Set when `actions` lets the caller move this booking to another asset. */
+  allocation_id: string | null;
+  actions: ItemAction[];
+  last_contact: ContactNote | null;
+}
+
+/** OVERDUE: a late return. LATE_DELIVERY: a late courier delivery needs the asset past its block (D42). */
+export type ConflictKind = 'OVERDUE' | 'LATE_DELIVERY';
+
 export interface ConflictAlert {
+  kind: ConflictKind;
   overdue_booking: BookingSummary;
   asset_code: string;
   item_name: string;
-  endangered: BookingSummary[];
+  last_contact: ContactNote | null;
+  endangered: EndangeredBooking[];
 }
 
 export interface OpsAlerts {

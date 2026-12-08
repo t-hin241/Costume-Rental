@@ -279,6 +279,50 @@ func TestExtendInUseAllocation(t *testing.T) {
 	}
 }
 
+// T02: the time a late delivery still needs but another booking holds is kept
+// on the allocation: it blocks new bookings and endangers the one in the way
+// before the asset is overdue.
+func TestDelayedAllocationEndangersTheNextBooking(t *testing.T) {
+	out := allocate(t, "a1", "b1", inventory.PlannedAllocation{AssetID: "JK-M-1", VariantID: "jacket-m", Block: block(t, 0, 50*time.Hour)})
+	if err := out.MarkHandedOver(t0.Add(2 * time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	next := allocate(t, "a2", "b2", inventory.PlannedAllocation{AssetID: "JK-M-1", VariantID: "jacket-m", Block: block(t, 55*time.Hour, 80*time.Hour)})
+	later := allocate(t, "a3", "b3", inventory.PlannedAllocation{AssetID: "JK-M-1", VariantID: "jacket-m", Block: block(t, 90*time.Hour, 99*time.Hour)})
+	others := []inventory.Allocation{out, next, later}
+	if got, _ := inventory.Endangered(out, others, t0.Add(10*time.Hour), 3*day); len(got) != 0 {
+		t.Fatalf("an asset on time endangers nothing, got %+v", got)
+	}
+	if _, err := out.Extend(t0.Add(60*time.Hour), others); err != nil || out.NeededUntil == nil || !out.NeededUntil.Equal(t0.Add(60*time.Hour)) {
+		t.Fatalf("needed until = %v, err %v", out.NeededUntil, err)
+	}
+	got, delayed := inventory.Endangered(out, others, t0.Add(10*time.Hour), 3*day)
+	if !delayed || len(got) != 1 || got[0].ID != "a2" {
+		t.Fatalf("delayed = %v, endangered = %+v, want a2 only", delayed, got)
+	}
+	if got, delayed := inventory.Endangered(out, others, t0.Add(52*time.Hour), 3*day); !delayed || len(got) != 1 {
+		t.Fatalf("past the block but within the needed time it is still a delay: %v %+v", delayed, got)
+	}
+	if got, delayed := inventory.Endangered(out, others, t0.Add(61*time.Hour), 3*day); delayed || len(got) != 2 {
+		t.Fatalf("past the needed time it is overdue: %v %+v", delayed, got)
+	}
+
+	gap, err := period.New(t0.Add(50*time.Hour), t0.Add(54*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Blocks(gap, t0.Add(10*time.Hour)) {
+		t.Fatal("the needed time must not be given to a new booking")
+	}
+	if out.Blocks(block(t, 61*time.Hour, 62*time.Hour), t0.Add(10*time.Hour)) {
+		t.Fatal("after the needed time the asset is free for planning")
+	}
+
+	if _, err := out.Extend(t0.Add(54*time.Hour), others); err != nil || out.NeededUntil != nil || !out.Block.End().Equal(t0.Add(54*time.Hour)) {
+		t.Fatalf("a free extension clears the needed time: %v, %s, %v", out.NeededUntil, out.Block, err)
+	}
+}
+
 func TestAllocationLifecycle(t *testing.T) {
 	al := allocate(t, "a1", "b1", inventory.PlannedAllocation{AssetID: "JK-M-1", VariantID: "jacket-m", Block: block(t, 0, 50*time.Hour)})
 	if err := al.MarkHandedOver(t0.Add(-time.Minute)); !errors.Is(err, inventory.ErrHandoverOutsideBlock) {
