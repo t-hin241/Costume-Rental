@@ -362,6 +362,7 @@ export const permissionGroups: { title: string; items: Record<string, string> }[
   } },
   { title: 'Đơn thuê', items: {
     'booking.create_own': 'Tạo đơn của mình',
+    'booking.create_any': 'Đặt đơn hộ khách tại quầy',
     'booking.read_own': 'Xem đơn của mình',
     'booking.read_all': 'Xem mọi đơn',
     'support.handle': 'Trả lời yêu cầu hỗ trợ',

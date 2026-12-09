@@ -237,6 +237,11 @@ func (s *Server) storeCalendar(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	writeCalendar(w, c)
+}
+
+// writeCalendar answers a calendar, online or at the counter.
+func writeCalendar(w http.ResponseWriter, c rentalsapp.Calendar) {
 	type slotDTO struct {
 		ID    string `json:"id"`
 		Label string `json:"label"`
@@ -503,6 +508,11 @@ func (s *Server) quote(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	writeQuote(w, q)
+}
+
+// writeQuote answers a quote, online or at the counter.
+func writeQuote(w http.ResponseWriter, q rentalsapp.QuoteResult) {
 	b := q.Booking
 	terms := b.PaymentTerms()
 	var treatment *rentals.ReservationTreatment

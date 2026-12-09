@@ -44,6 +44,20 @@ const maxCalendarDays = 62
 // With a courier outbound the slots are the delivery windows, and none are
 // offered while no delivery area is loaded (decision D43).
 func (s *Service) Calendar(ctx context.Context, from, to businesstime.Date, outbound rentals.LegMode) (Calendar, error) {
+	return s.calendar(ctx, from, to, outbound, false)
+}
+
+// CounterCalendar is Calendar for staff placing a booking at the counter
+// (decision D54): no minimum lead time, and today's counter slot under way
+// is still offered until it ends.
+func (s *Service) CounterCalendar(ctx context.Context, p identity.Principal, from, to businesstime.Date, outbound rentals.LegMode) (Calendar, error) {
+	if err := p.Require(identity.PermBookingCreateAny); err != nil {
+		return Calendar{}, err
+	}
+	return s.calendar(ctx, from, to, outbound, true)
+}
+
+func (s *Service) calendar(ctx context.Context, from, to businesstime.Date, outbound rentals.LegMode, counter bool) (Calendar, error) {
 	cfg, err := s.config(ctx, s.pool)
 	if err != nil {
 		return Calendar{}, err
@@ -55,6 +69,9 @@ func (s *Service) Calendar(ctx context.Context, from, to businesstime.Date, outb
 	}
 	now := s.now().UTC()
 	earliest, latest := now.Add(cfg.policy.MinLeadTime), now.Add(cfg.policy.MaxAdvance)
+	if counter {
+		earliest, cfg.counterNow = now, &now
+	}
 	out := Calendar{MinDate: businesstime.DateOf(earliest, s.loc), MaxDate: businesstime.DateOf(latest, s.loc)}
 	// The first day that can really be booked, so clients open on it rather
 	// than on a day that has no slot left.
@@ -111,7 +128,10 @@ func (s *Service) bookableSlots(cfg config, date businesstime.Date, earliest, la
 		if cfg.courier {
 			start = sl.End
 		}
-		if at := businesstime.At(date, start, s.loc); !at.Before(earliest) && !at.After(latest) {
+		at := businesstime.At(date, start, s.loc)
+		// At the counter, a counter slot is offered until it ends (D54).
+		underWay := cfg.counterNow != nil && !cfg.courier && cfg.counterNow.Before(businesstime.At(date, sl.End, s.loc))
+		if (underWay || !at.Before(earliest)) && !at.After(latest) {
 			out = append(out, sl)
 		}
 	}

@@ -73,6 +73,9 @@ type config struct {
 	area *delivery.ServiceArea
 	// courier reads the calendar for a courier outbound (delivery windows).
 	courier bool
+	// counterNow, set for the counter calendar, offers a counter slot until
+	// it ends (decision D54).
+	counterNow *time.Time
 }
 
 func (s *Service) config(ctx context.Context, q postgres.Querier) (config, error) {

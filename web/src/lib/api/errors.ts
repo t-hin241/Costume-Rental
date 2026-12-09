@@ -43,6 +43,8 @@ const messages: Record<string, string> = {
 
   'rentals.store_closed': 'Cửa hàng nghỉ vào ngày đã chọn.',
   'calendar.already_closed': 'Cửa hàng đã nghỉ vào ngày này.',
+  'identity.customer_exists': 'Email này đã có tài khoản. Hãy tìm khách theo email.',
+  'rentals.not_a_customer': 'Chỉ đặt hộ được cho tài khoản khách hàng đang hoạt động.',
   'calendar.not_closed': 'Ngày này không có trong danh sách ngày nghỉ.',
   'calendar.closure_past': 'Không thể thêm hoặc bỏ ngày nghỉ đã qua.',
   'rentals.slot_not_found': 'Khung giờ đã chọn không có vào ngày này.',

@@ -41,6 +41,9 @@ type Notifier interface {
 	// AccountExists tells the owner of a verified email that someone tried
 	// to register it again.
 	AccountExists(ctx context.Context, q postgres.Querier, email string) error
+	// ActivateAccount sends the link to set a password to a customer whose
+	// account staff opened at the counter (decision D54).
+	ActivateAccount(ctx context.Context, q postgres.Querier, email, token string, expiresAt time.Time) error
 }
 
 // AuthConfig holds the authentication settings (decisions D23 and D24).

@@ -49,8 +49,9 @@ const password = "correct horse battery"
 
 // outbox keeps the latest verification token per email.
 type outbox struct {
-	mu     sync.Mutex
-	verify map[string]string
+	mu       sync.Mutex
+	verify   map[string]string
+	activate map[string]string
 }
 
 func (o *outbox) VerifyEmail(_ context.Context, _ postgres.Querier, email, token string, _ time.Time) error {
@@ -63,6 +64,12 @@ func (o *outbox) PasswordReset(context.Context, postgres.Querier, string, string
 	return nil
 }
 func (o *outbox) AccountExists(context.Context, postgres.Querier, string) error { return nil }
+func (o *outbox) ActivateAccount(_ context.Context, _ postgres.Querier, email, token string, _ time.Time) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.activate[email] = token
+	return nil
+}
 
 // testImageLimit is the largest upload the test server accepts.
 const testImageLimit = 64 << 10
@@ -100,7 +107,7 @@ func newAPI(t *testing.T, o options) *api {
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
 	box, _ := secretbox.New(key)
-	mail := &outbox{verify: map[string]string{}}
+	mail := &outbox{verify: map[string]string{}, activate: map[string]string{}}
 	auth, err := identityapp.NewAuth(svc, identityapp.DefaultAuthConfig(), hasher, mail, box)
 	if err != nil {
 		t.Fatal(err)

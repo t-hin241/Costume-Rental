@@ -60,7 +60,12 @@ type PlaceRequest struct {
 	// UnpaidHolds is how many running holds of this customer have no money
 	// received, read under the customer's lock.
 	UnpaidHolds int
-	Now         time.Time
+	// AtCounter marks a booking staff place for a customer at the counter
+	// (T09, decision D54): MinLeadTime does not apply and the counter slot
+	// under way may be booked. The use case sets it only for staff holding
+	// booking.create_any.
+	AtCounter bool
+	Now       time.Time
 }
 
 // Placement is the result to persist atomically: the booking with its
@@ -122,7 +127,11 @@ func Quote(req PlaceRequest) (*Booking, error) {
 	if req.Calendar == nil {
 		return nil, domainerr.Invalid("calendar", "required")
 	}
-	if err := checkScheduleWindow(req.Schedule, req.Policy, req.Now); err != nil {
+	window := checkScheduleWindow
+	if req.AtCounter {
+		window = counterWindow(req.Calendar, req.Fulfillment)
+	}
+	if err := window(req.Schedule, req.Policy, req.Now); err != nil {
 		return nil, err
 	}
 
@@ -398,6 +407,24 @@ func (b *Booking) ReplaceAsset(req ReplaceAssetRequest) (AssetReplacement, error
 		Reason: fmt.Sprintf("%s → %s: %s", old.AssetID, planned[0].AssetID, req.Reason),
 	}
 	return AssetReplacement{Transition: t, Release: old.ID, Allocation: planned[0]}, nil
+}
+
+// counterWindow is checkScheduleWindow for a booking placed at the counter
+// (decision D54): no minimum lead time, and a pickup at the counter may be
+// the start of the slot under way; a courier delivery must still lie ahead.
+func counterWindow(cal *StoreCalendar, f FulfillmentRequest) func(Schedule, Policy, time.Time) error {
+	return func(s Schedule, p Policy, now time.Time) error {
+		if s.PickupAt.IsZero() || !s.DueAt.After(s.PickupAt) {
+			return domainerr.Invalid("schedule", "pickup and due are required and due must be after pickup")
+		}
+		if s.PickupAt.Before(now) && (f.Outbound.orStore() == LegCourier || !cal.SlotUnderWay(s.PickupAt, now)) {
+			return ErrPickupTooSoon
+		}
+		if s.PickupAt.After(now.Add(p.MaxAdvance)) {
+			return ErrPickupTooFarAhead
+		}
+		return nil
+	}
 }
 
 // checkScheduleWindow checks the booking horizon of the policy; slots and

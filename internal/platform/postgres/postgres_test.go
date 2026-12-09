@@ -133,6 +133,40 @@ func TestRevenueLedgerMigrationGrantsFinance(t *testing.T) {
 	}
 }
 
+// Migration 000026 (T09, decision D54) grants booking.create_any to
+// rental_staff and admin only; rolling back restores the previous matrix.
+func TestCounterBookingMigrationGrantsStaff(t *testing.T) {
+	ctx := context.Background()
+	url := pgtest.NewDatabase(t)
+	if err := postgres.MigrateTo(url, 26); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := postgres.Open(ctx, postgres.Config{DSN: url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	grants := func() (version string, staff, admin, others bool) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT version,
+				document->'rental_staff' ? 'booking.create_any', document->'admin' ? 'booking.create_any',
+				document->'customer' ? 'booking.create_any' OR document->'finance' ? 'booking.create_any' OR document->'inventory_manager' ? 'booking.create_any'
+			FROM policy_documents WHERE kind = 'PERMISSION_MATRIX' AND active`).Scan(&version, &staff, &admin, &others); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if v, staff, admin, others := grants(); v != "reference-2026-12-09" || !staff || !admin || others {
+		t.Fatalf("matrix after 000026 = %s staff %v admin %v others %v", v, staff, admin, others)
+	}
+	if err := postgres.MigrateTo(url, 25); err != nil {
+		t.Fatal(err)
+	}
+	if v, staff, _, _ := grants(); v != "reference-2026-11-05.2" || staff {
+		t.Fatalf("matrix after rollback = %s staff %v", v, staff)
+	}
+}
+
 func TestHistoryTablesAreAppendOnly(t *testing.T) {
 	ctx := context.Background()
 	p := pgtest.Pool(t)

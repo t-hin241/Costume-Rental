@@ -42,7 +42,10 @@ const (
 	PermInventoryRead   Permission = "inventory.read"
 	PermInventoryManage Permission = "inventory.manage"
 
-	PermBookingCreateOwn     Permission = "booking.create_own"
+	PermBookingCreateOwn Permission = "booking.create_own"
+	// PermBookingCreateAny places a booking for another customer, at the
+	// counter (T09, decision D54). Customers never hold it.
+	PermBookingCreateAny     Permission = "booking.create_any"
 	PermBookingReadOwn       Permission = "booking.read_own"
 	PermBookingReadAll       Permission = "booking.read_all"
 	PermBookingCancelOwn     Permission = "booking.cancel_own"
@@ -117,7 +120,7 @@ type PermissionMatrix map[Role][]Permission
 // only grant these.
 var allPermissions = []Permission{
 	PermCatalogManage, PermInventoryRead, PermInventoryManage,
-	PermBookingCreateOwn, PermBookingReadOwn, PermBookingReadAll,
+	PermBookingCreateOwn, PermBookingCreateAny, PermBookingReadOwn, PermBookingReadAll,
 	PermBookingCancelOwn, PermBookingCancelAny,
 	PermBookingRescheduleOwn, PermBookingRescheduleAny,
 	PermBookingModifyOwn, PermBookingModifyAny,
@@ -136,7 +139,7 @@ var allPermissions = []Permission{
 // ReferencePermissionMatrix is the owner-approved default matrix (decision
 // D22, based on docs/about_costume_rental.md §10). Production reads the
 // active, versioned matrix from configuration; migrations 000009, 000016,
-// 000018 and 000019 seed it with exactly this content.
+// 000018, 000019 and 000026 seed it with exactly this content.
 func ReferencePermissionMatrix() PermissionMatrix {
 	return PermissionMatrix{
 		RoleCustomer: {
@@ -144,7 +147,7 @@ func ReferencePermissionMatrix() PermissionMatrix {
 			PermBookingRescheduleOwn, PermBookingModifyOwn, PermPaymentReadOwn, PermDeliveryReadOwn, PermComplaintCreateOwn,
 		},
 		RoleRentalStaff: {
-			PermBookingReadAll, PermBookingConfirm, PermBookingCancelAny,
+			PermBookingCreateAny, PermBookingReadAll, PermBookingConfirm, PermBookingCancelAny,
 			PermBookingRescheduleAny, PermBookingModifyAny, PermBookingComplete,
 			PermRentalPrepare, PermRentalHandover, PermRentalReturnReceive, PermRentalReturnInspect,
 			PermInventoryRead, PermPaymentRecord, PermChargeCreate,

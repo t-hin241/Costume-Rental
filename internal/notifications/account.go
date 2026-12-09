@@ -91,6 +91,25 @@ Nếu bạn không yêu cầu, hãy bỏ qua email này; mật khẩu hiện t�
 `, m.shop, m.link("/reset-password", token), m.local(expiresAt))})
 }
 
+// ActivateAccount sends a customer whose account staff opened at the
+// counter the link to set a password (decision D54). Setting it also
+// verifies the email; bookings already show on the account.
+func (m *AccountMail) ActivateAccount(ctx context.Context, q postgres.Querier, email, token string, expiresAt time.Time) error {
+	return m.out.Put(ctx, q, "", Message{Kind: "account-activation", To: email,
+		Subject: fmt.Sprintf("[%s] Kích hoạt tài khoản", m.shop),
+		Body: fmt.Sprintf(`Xin chào,
+
+%s đã tạo tài khoản cho bạn khi bạn đặt đơn tại cửa hàng.
+Bấm vào liên kết sau để đặt mật khẩu và xem đơn thuê của bạn:
+
+%s
+
+Liên kết dùng được một lần và hết hạn lúc %s (giờ Việt Nam). Sau thời điểm đó,
+hãy dùng "Quên mật khẩu" trên trang đăng nhập với email này để nhận liên kết mới.
+Nếu bạn không đặt đơn tại cửa hàng, hãy bỏ qua email này.
+`, m.shop, m.link("/reset-password", token), m.local(expiresAt))})
+}
+
 // AccountExists tells a verified owner that someone tried to register the
 // address again.
 func (m *AccountMail) AccountExists(ctx context.Context, q postgres.Querier, email string) error {

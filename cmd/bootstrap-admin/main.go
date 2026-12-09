@@ -83,3 +83,6 @@ func (noMail) PasswordReset(context.Context, postgres.Querier, string, string, t
 	return nil
 }
 func (noMail) AccountExists(context.Context, postgres.Querier, string) error { return nil }
+func (noMail) ActivateAccount(context.Context, postgres.Querier, string, string, time.Time) error {
+	return nil
+}

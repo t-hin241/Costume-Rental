@@ -39,6 +39,7 @@ const groups: { title: string; items: NavItem[] }[] = [
     items: [
       { to: '/ops', label: 'Hôm nay', icon: 'home', anyOf: ['booking.read_all'], end: true },
       { to: '/ops/bookings', label: 'Đơn thuê', icon: 'list', anyOf: ['booking.read_all'] },
+      { to: '/ops/counter', label: 'Đặt tại quầy', icon: 'plus', anyOf: ['booking.create_any'] },
       { to: '/ops/schedule', label: 'Lịch giao nhận', icon: 'calendar', anyOf: ['booking.read_all'] },
       { to: '/ops/deliveries', label: 'Giao nhận', icon: 'truck', anyOf: ['delivery.read_all'] },
       { to: '/ops/alerts', label: 'Cảnh báo', icon: 'bell', anyOf: ['booking.read_all', 'inventory.read'], badge: 'alerts' },
