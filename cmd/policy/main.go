@@ -5,8 +5,9 @@
 // version. The tax profile is not in this file: admins add its versions in
 // the back office (decision D41), and a tax section is refused.
 //
-// One-off closures are only ever added: removing a date from the file does
-// not reopen the store on that date.
+// Closures, one-off and yearly, are only ever added: removing a date from
+// the file does not reopen the store on that date. Staff reopen it on the
+// admin page "Lịch cửa hàng", which also adds closures (T11).
 //
 // With -delivery it also loads the courier service area, fee table and
 // delivery windows (decision D43); courier legs are only offered once an area
@@ -294,11 +295,15 @@ func save(ctx context.Context, tx pgx.Tx, c config, now time.Time) (bool, error)
 	if err := rentalspg.ReplaceSlots(ctx, tx, rentalspg.SlotCounter, c.Slots); err != nil {
 		return false, err
 	}
-	if err := rentalspg.ReplaceRecurringClosures(ctx, tx, c.Recurring); err != nil {
-		return false, err
+	// Closures are only added: the admin page "Lịch cửa hàng" adds and
+	// removes them too (T11), and reloading the file must not undo that.
+	for _, r := range c.Recurring {
+		if _, err := rentalspg.AddRecurringClosure(ctx, tx, r); err != nil {
+			return false, err
+		}
 	}
 	for _, d := range c.Closures {
-		if err := rentalspg.AddClosure(ctx, tx, d.Date, d.Reason); err != nil {
+		if _, err := rentalspg.AddClosure(ctx, tx, d.Date, d.Reason); err != nil {
 			return false, err
 		}
 	}

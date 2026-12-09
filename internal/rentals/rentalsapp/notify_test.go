@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"webee_rentor/internal/notifications"
 	"webee_rentor/internal/payments"
 	"webee_rentor/internal/platform/postgres"
+	"webee_rentor/internal/platform/postgres/pgtest"
 	"webee_rentor/internal/platform/secretbox"
 	"webee_rentor/internal/rentals"
 	"webee_rentor/internal/rentals/rentalsapp"
@@ -32,7 +34,7 @@ func (e *env) withRealMail() {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	mail, err := notifications.NewBookingMail(out.Apply(notifications.WithOutboxClock(e.clock.Now)), "Shop", "shop@example.test",
+	mail, err := notifications.NewBookingMail(out.Apply(notifications.WithOutboxClock(e.clock.Now)), "Shop", "shop@example.test", "Chuyển khoản theo mã đơn.",
 		func(ctx context.Context, q postgres.Querier, id identity.UserID) (string, error) {
 			people, err := identitypg.Contacts(ctx, q, []identity.UserID{id})
 			if err != nil {
@@ -63,10 +65,13 @@ func TestEmailsAreStoredWithTheChange(t *testing.T) {
 	ctx := context.Background()
 	e.f.Assets(e.c.JacketM, 2)
 	a := e.f.User("a", identity.RoleCustomer)
-	shop := e.outbox(`kind = 'shop_new_booking'`)
+	shop, placed := e.outbox(`kind = 'shop_new_booking'`), e.outbox(`kind = 'booking_placed'`)
 	b := e.place(a, e.at("2026-11-10", "morning", e.item(e.c.JacketM)))
 	if got := e.outbox(`kind = 'shop_new_booking'`); got != shop+1 {
 		t.Fatalf("shop emails %d, want %d: the fixture confirms by staff", got, shop+1)
+	}
+	if got := e.outbox(`kind = 'booking_placed'`); got != placed+1 {
+		t.Fatalf("customer emails about the new booking %d, want %d", got, placed+1)
 	}
 	confirms := e.outbox(`kind = $1`, string(rentals.ActionConfirm))
 	if _, err := e.svc.Confirm(ctx, e.staff, b.ID); !errors.Is(err, rentals.ErrInsufficientFunds) {
@@ -162,5 +167,48 @@ func TestFeeAndRefundEmails(t *testing.T) {
 	}
 	if !slices.Contains(n.sent(b.Code), "refund 200000") {
 		t.Fatalf("emails = %v", n.sent(b.Code))
+	}
+}
+
+// T11: with automatic confirmation and manual bank transfers, a new booking
+// tells both the customer and the shop the reservation deposit to receive
+// before the hold ends; staff confirmation is told the same way.
+func TestNewBookingTellsCustomerAndShopWhatToPay(t *testing.T) {
+	e := setup(t)
+	n := &notices{}
+	e.withNotices(n)
+	e.f.Assets(e.c.JacketM, 2)
+	a := e.f.User("a", identity.RoleCustomer)
+
+	byStaff := e.place(a, e.at("2026-11-10", "morning", e.item(e.c.JacketM)))
+	deposit := byStaff.PaymentTerms().DueToConfirm.Amount()
+	if deposit <= 0 {
+		t.Fatalf("the fixture asks for a reservation deposit, got %d", deposit)
+	}
+	want := []string{
+		fmt.Sprintf("placed %s %d", rentals.ConfirmByStaff, deposit),
+		fmt.Sprintf("shop new booking %s %d", rentals.ConfirmByStaff, deposit),
+	}
+	if got := n.sent(byStaff.Code); !slices.Equal(got, want) {
+		t.Fatalf("emails = %v, want %v", got, want)
+	}
+
+	p := pgtest.Policy()
+	p.Version, p.Confirmation.Mode = e.f.Prefix+"-auto", rentals.ConfirmAuto
+	if err := e.svc.PublishPolicy(context.Background(), e.f.User("owner", identity.RoleAdmin), p, "tự xác nhận"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := pgtest.SeedConfig(context.Background(), e.f.Pool); err != nil {
+			t.Fatal(err)
+		}
+	})
+	auto := e.place(a, e.at("2026-11-12", "morning", e.item(e.c.JacketM)))
+	want = []string{
+		fmt.Sprintf("placed %s %d", rentals.ConfirmAuto, deposit),
+		fmt.Sprintf("shop new booking %s %d", rentals.ConfirmAuto, deposit),
+	}
+	if got := n.sent(auto.Code); !slices.Equal(got, want) {
+		t.Fatalf("emails = %v, want %v", got, want)
 	}
 }

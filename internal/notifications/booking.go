@@ -22,16 +22,19 @@ type EmailLookup func(ctx context.Context, q postgres.Querier, id identity.UserI
 // transaction: to customers, and to the shop's own address for what staff
 // must act on (decision D49). It satisfies rentalsapp.Notifier.
 type BookingMail struct {
-	out     Writer
-	shop    string
-	shopTo  string
-	loc     *time.Location
-	emailOf EmailLookup
+	out      Writer
+	shop     string
+	shopTo   string
+	howToPay string
+	loc      *time.Location
+	emailOf  EmailLookup
 }
 
 // NewBookingMail builds the mailer. shopEmail receives the staff emails;
-// empty sends none.
-func NewBookingMail(out Writer, shopName, shopEmail string, emailOf EmailLookup) (*BookingMail, error) {
+// empty sends none. howToPay is the shop's payment instructions
+// (SHOP_PAYMENT_INSTRUCTIONS), quoted in the email about a new booking;
+// empty leaves them out.
+func NewBookingMail(out Writer, shopName, shopEmail, howToPay string, emailOf EmailLookup) (*BookingMail, error) {
 	if out == nil || strings.TrimSpace(shopName) == "" || emailOf == nil {
 		return nil, errors.New("notifications: BookingMail needs an outbox, a shop name and an email lookup")
 	}
@@ -39,7 +42,7 @@ func NewBookingMail(out Writer, shopName, shopEmail string, emailOf EmailLookup)
 	if err != nil {
 		return nil, err
 	}
-	return &BookingMail{out: out, shop: shopName, shopTo: strings.TrimSpace(shopEmail), loc: loc, emailOf: emailOf}, nil
+	return &BookingMail{out: out, shop: shopName, shopTo: strings.TrimSpace(shopEmail), howToPay: strings.TrimSpace(howToPay), loc: loc, emailOf: emailOf}, nil
 }
 
 func (m *BookingMail) local(t time.Time) string { return t.In(m.loc).Format("15:04 02/01/2006") }
@@ -171,10 +174,42 @@ func (m *BookingMail) ComplaintDecided(ctx context.Context, q postgres.Querier, 
 	return m.toCustomer(ctx, q, customer, code, "complaint_"+strings.ToLower(string(status)), "", subject, body)
 }
 
-// ShopNewBooking tells the shop a booking waits for staff confirmation.
-func (m *BookingMail) ShopNewBooking(ctx context.Context, q postgres.Querier, code string) error {
+// BookingPlaced tells the customer their new booking is held until
+// holdUntil and what to pay to keep it (T11). With automatic confirmation
+// the booking confirms itself once due is received; otherwise staff
+// confirm it.
+func (m *BookingMail) BookingPlaced(ctx context.Context, q postgres.Querier, customer identity.UserID, code string, mode rentals.ConfirmMode, due money.Money, holdUntil time.Time) error {
+	until := m.local(holdUntil)
+	var subject, body string
+	switch {
+	case mode == rentals.ConfirmAuto && due.IsPositive():
+		subject = "Đơn đã được tạo, chờ thanh toán"
+		body = fmt.Sprintf("Đơn %s đang được giữ hàng đến %s (giờ Việt Nam). Vui lòng thanh toán %s trước thời điểm đó; đơn được xác nhận ngay khi cửa hàng nhận đủ tiền. Quá hạn mà chưa thanh toán thì đơn hết hiệu lực.\n", code, until, formatVND(due))
+	case due.IsPositive():
+		subject = "Đơn đã được tạo, chờ xác nhận"
+		body = fmt.Sprintf("Đơn %s đang chờ cửa hàng xác nhận; hàng được giữ đến %s (giờ Việt Nam). Cần thanh toán %s trước thời điểm đó để cửa hàng xác nhận đơn.\n", code, until, formatVND(due))
+	default:
+		subject = "Đơn đã được tạo, chờ xác nhận"
+		body = fmt.Sprintf("Đơn %s đang chờ cửa hàng xác nhận; hàng được giữ đến %s (giờ Việt Nam).\n", code, until)
+	}
+	if due.IsPositive() && m.howToPay != "" {
+		body += "\nCách thanh toán: " + m.howToPay + "\n"
+	}
+	return m.toCustomer(ctx, q, customer, code, "booking_placed", "", subject, body)
+}
+
+// ShopNewBooking tells the shop about a new booking it has to act on before
+// holdUntil (T11): record the customer's payment when the booking confirms
+// itself, or confirm it when staff confirm. A shop run by one person would
+// otherwise learn of a bank transfer only after the hold had ended.
+func (m *BookingMail) ShopNewBooking(ctx context.Context, q postgres.Querier, code string, mode rentals.ConfirmMode, due money.Money, holdUntil time.Time) error {
+	until := m.local(holdUntil)
+	if mode == rentals.ConfirmAuto && due.IsPositive() {
+		return m.toShop(ctx, q, "shop_new_booking", "Đơn mới chờ thanh toán",
+			fmt.Sprintf("Có đơn mới %s chờ khách thanh toán %s trước %s (giờ Việt Nam). Khi nhận được tiền, ghi nhận khoản thu trên trang vận hành trước thời điểm đó: đơn tự xác nhận khi đủ tiền, quá hạn thì đơn hết hiệu lực.\n", code, formatVND(due), until))
+	}
 	return m.toShop(ctx, q, "shop_new_booking", "Đơn mới chờ xác nhận",
-		fmt.Sprintf("Có đơn mới %s chờ nhân viên xác nhận. Mở trang vận hành để xem và xác nhận.\n", code))
+		fmt.Sprintf("Có đơn mới %s chờ nhân viên xác nhận trước %s (giờ Việt Nam). Mở trang vận hành để xem và xác nhận.\n", code, until))
 }
 
 // ShopNewComplaint tells the shop a customer reported a delivery problem.

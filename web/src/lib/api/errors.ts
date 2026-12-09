@@ -42,6 +42,9 @@ const messages: Record<string, string> = {
   'media.evidence_unavailable': 'Chưa tải ảnh lên được. Vui lòng thử lại sau.',
 
   'rentals.store_closed': 'Cửa hàng nghỉ vào ngày đã chọn.',
+  'calendar.already_closed': 'Cửa hàng đã nghỉ vào ngày này.',
+  'calendar.not_closed': 'Ngày này không có trong danh sách ngày nghỉ.',
+  'calendar.closure_past': 'Không thể thêm hoặc bỏ ngày nghỉ đã qua.',
   'rentals.slot_not_found': 'Khung giờ đã chọn không có vào ngày này.',
   'rentals.return_outside_slots': 'Hạn trả rơi vào ngày hoặc giờ cửa hàng không nhận trả. Hãy chọn ngày hoặc gói khác.',
   'rentals.duration_mismatch': 'Thời gian thuê phải đúng với gói đã chọn.',

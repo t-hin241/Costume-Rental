@@ -33,8 +33,13 @@ type Notifier interface {
 	RefundPaid(ctx context.Context, q postgres.Querier, customer identity.UserID, code string, amount money.Money) error
 	FeeApproved(ctx context.Context, q postgres.Querier, customer identity.UserID, code string, kind rentals.FeeKind, amount money.Money) error
 	ComplaintDecided(ctx context.Context, q postgres.Querier, customer identity.UserID, code string, status rentals.ComplaintStatus) error
-	// ShopNewBooking and ShopNewComplaint tell the shop what staff must act on.
-	ShopNewBooking(ctx context.Context, q postgres.Querier, code string) error
+	// BookingPlaced tells the customer a new booking is held until holdUntil
+	// and what to pay before then for it to be confirmed (T11).
+	BookingPlaced(ctx context.Context, q postgres.Querier, customer identity.UserID, code string, mode rentals.ConfirmMode, due money.Money, holdUntil time.Time) error
+	// ShopNewBooking and ShopNewComplaint tell the shop what staff must act
+	// on. A new booking needs either its payment recorded or staff
+	// confirmation before holdUntil.
+	ShopNewBooking(ctx context.Context, q postgres.Querier, code string, mode rentals.ConfirmMode, due money.Money, holdUntil time.Time) error
 	ShopNewComplaint(ctx context.Context, q postgres.Querier, code string, kind rentals.ComplaintKind) error
 }
 

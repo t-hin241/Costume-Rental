@@ -167,10 +167,20 @@ func (s *Service) PlaceBooking(ctx context.Context, p identity.Principal, in Pla
 			return err
 		}
 		out = pl.Booking
-		if b := pl.Booking; b.Status == rentals.StatusPendingConfirmation && b.Policy.Confirmation.Mode == rentals.ConfirmByStaff {
-			return s.notifyWith(func(n Notifier) error { return n.ShopNewBooking(ctx, tx, b.Code) })
+		b := pl.Booking
+		if b.Status != rentals.StatusPendingConfirmation {
+			return nil
 		}
-		return nil
+		// The customer and the shop both hear of a held booking (T11): with
+		// manual bank transfers the shop has to record the payment before
+		// the hold ends, whether or not staff confirm.
+		mode, due := b.Policy.Confirmation.Mode, b.PaymentTerms().DueToConfirm
+		return s.notifyWith(func(n Notifier) error {
+			if err := n.BookingPlaced(ctx, tx, b.CustomerID, b.Code, mode, due, b.HoldExpiresAt); err != nil {
+				return err
+			}
+			return n.ShopNewBooking(ctx, tx, b.Code, mode, due, b.HoldExpiresAt)
+		})
 	})
 	if err != nil {
 		return nil, fmt.Errorf("place booking: %w", err)

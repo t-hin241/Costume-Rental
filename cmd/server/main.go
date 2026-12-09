@@ -132,7 +132,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	bookingMail, err := notifications.NewBookingMail(outbox, shopName, store.Email, func(ctx context.Context, q postgres.Querier, id identity.UserID) (string, error) {
+	bookingMail, err := notifications.NewBookingMail(outbox, shopName, store.Email, store.PaymentInstructions, func(ctx context.Context, q postgres.Querier, id identity.UserID) (string, error) {
 		people, err := identitypg.Contacts(ctx, q, []identity.UserID{id})
 		if err != nil {
 			return "", err

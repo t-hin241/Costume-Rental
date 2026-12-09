@@ -217,7 +217,9 @@ export default function Checkout() {
               )}
               {store.data && (store.data.online_payment_available
                 ? <Notice tone="info" title="Thanh toán trực tuyến">Sau khi đặt, bạn chọn số tiền và hình thức thanh toán trên trang đơn thuê.</Notice>
-                : <Notice tone="info" title="Thanh toán tại cửa hàng">{store.data.payment_instructions}</Notice>)}
+                : <Notice tone="info" title="Cách thanh toán">
+                    {store.data.payment_instructions || 'Tiền mặt tại cửa hàng hoặc chuyển khoản.'} Sau khi đặt, bạn nhận email ghi số tiền cần thanh toán và hạn giữ hàng.
+                  </Notice>)}
               <Checkbox
                 label={termsVersion
                   ? <>Tôi đã đọc và đồng ý với <Link className="link" to="/policies#terms" target="_blank">điều khoản thuê</Link> (bản {termsVersion}) và <Link className="link" to="/policies" target="_blank">chính sách thuê</Link></>

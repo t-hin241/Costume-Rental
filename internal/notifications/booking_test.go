@@ -17,7 +17,7 @@ import (
 func bookingMail(t *testing.T, emailOf notifications.EmailLookup) (*notifications.BookingMail, *fakeWriter) {
 	t.Helper()
 	w := &fakeWriter{}
-	m, err := notifications.NewBookingMail(w, "Shop", "shop@example.test", emailOf)
+	m, err := notifications.NewBookingMail(w, "Shop", "shop@example.test", "Chuyển khoản theo mã đơn.", emailOf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,18 +136,64 @@ func TestEventMailAndShopMail(t *testing.T) {
 	_ = m.RefundPaid(ctx, nil, "u1", "BK1", amount)
 	_ = m.FeeApproved(ctx, nil, "u1", "BK1", rentals.FeeCleaning, amount)
 	_ = m.ComplaintDecided(ctx, nil, "u1", "BK1", rentals.ComplaintRejected)
-	_ = m.ShopNewBooking(ctx, nil, "BK1")
+	_ = m.ShopNewBooking(ctx, nil, "BK1", rentals.ConfirmByStaff, amount, time.Now())
 	_ = m.ShopNewComplaint(ctx, nil, "BK1", rentals.ComplaintWrongItem)
 	got := w.messages()
 	if len(got) != 5 || !strings.Contains(got[0].Body, "250.000đ") || !strings.Contains(got[1].Body, "phí vệ sinh") ||
 		got[2].To != "khach@example.test" || got[3].To != "shop@example.test" || !strings.Contains(got[4].Body, "sai món") {
 		t.Fatalf("messages = %+v", got)
 	}
-	silent, err := notifications.NewBookingMail(w, "Shop", " ", customerEmail)
+	silent, err := notifications.NewBookingMail(w, "Shop", " ", "", customerEmail)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := silent.ShopNewBooking(ctx, nil, "BK2"); err != nil || len(w.got) != 5 {
+	if err := silent.ShopNewBooking(ctx, nil, "BK2", rentals.ConfirmAuto, amount, time.Now()); err != nil || len(w.got) != 5 {
 		t.Fatalf("no shop address must send nothing: %v, %d", err, len(w.got))
+	}
+}
+
+// T11: a new booking tells the customer what to pay and until when, with the
+// shop's payment instructions, and tells the shop to record the payment
+// before the hold ends when the booking confirms itself.
+func TestNewBookingMailTellsWhatToPayBeforeTheHoldEnds(t *testing.T) {
+	m, w := bookingMail(t, customerEmail)
+	ctx := context.Background()
+	due, _ := money.New(150_000, money.VND)
+	zero := money.Zero(money.VND)
+	hold := time.Date(2026, 12, 9, 3, 30, 0, 0, time.UTC)
+	if err := m.BookingPlaced(ctx, nil, "u1", "BK1", rentals.ConfirmAuto, due, hold); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.ShopNewBooking(ctx, nil, "BK1", rentals.ConfirmAuto, due, hold); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.BookingPlaced(ctx, nil, "u1", "BK2", rentals.ConfirmByStaff, zero, hold); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.ShopNewBooking(ctx, nil, "BK2", rentals.ConfirmByStaff, zero, hold); err != nil {
+		t.Fatal(err)
+	}
+	got := w.messages()
+	if len(got) != 4 {
+		t.Fatalf("messages = %+v", got)
+	}
+	placed, shop, staff, shopStaff := got[0], got[1], got[2], got[3]
+	for _, want := range []string{"BK1", "150.000đ", "10:30 09/12/2026", "Cách thanh toán: Chuyển khoản theo mã đơn."} {
+		if !strings.Contains(placed.Body, want) {
+			t.Fatalf("customer email lacks %q: %s", want, placed.Body)
+		}
+	}
+	if placed.To != "khach@example.test" || placed.Kind != "booking_placed" || !strings.Contains(placed.Subject, "chờ thanh toán") {
+		t.Fatalf("customer email = %+v", placed)
+	}
+	if shop.To != "shop@example.test" || !strings.Contains(shop.Subject, "chờ thanh toán") ||
+		!strings.Contains(shop.Body, "150.000đ") || !strings.Contains(shop.Body, "10:30 09/12/2026") {
+		t.Fatalf("shop email = %+v", shop)
+	}
+	if !strings.Contains(staff.Subject, "chờ xác nhận") || strings.Contains(staff.Body, "Cách thanh toán") || strings.Contains(staff.Body, "0đ") {
+		t.Fatalf("nothing to pay must not ask for money: %+v", staff)
+	}
+	if !strings.Contains(shopStaff.Subject, "chờ xác nhận") || !strings.Contains(shopStaff.Body, "10:30 09/12/2026") {
+		t.Fatalf("staff-confirmed shop email = %+v", shopStaff)
 	}
 }

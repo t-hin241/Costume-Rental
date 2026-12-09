@@ -1,6 +1,6 @@
 import { http, HttpResponse, type HttpHandler } from 'msw';
 import type {
-  AssetAction, AssetStatus, Availability, BookingInput, BookingLineInput, ChangeKind, ModificationInput, ManualRevenueInput, Reconciliation, RevenueCategory, RevenueEntry, TaxProfile, TaxProfileInput, Transaction, TxnKind, BookingItem, BookingLine, CalendarDay, Condition, Dashboard, FeeKind, OfferingCard, Page, PaymentChannel, PaymentPurpose, PaymentSession, PublicPolicy, Quote, Role, Session, ChargeKind, ClosureRequest, ConflictAlert, ContactNote, ContactOutcome, RentalTerms,
+  AssetAction, AssetStatus, Availability, BookingInput, BookingLineInput, ChangeKind, ModificationInput, ManualRevenueInput, Reconciliation, RevenueCategory, RevenueEntry, TaxProfile, TaxProfileInput, Transaction, TxnKind, BookingItem, BookingLine, CalendarDay, Condition, Dashboard, FeeKind, OfferingCard, Page, PaymentChannel, PaymentPurpose, PaymentSession, PublicPolicy, Quote, Role, Session, ChargeKind, ClosureRequest, ConflictAlert, ContactNote, ContactOutcome, RentalTerms, ClosedDayBooking, StoreClosure,
 } from '../lib/api/types';
 import { addBusinessDays, businessToday } from '../lib/format';
 import {
@@ -110,8 +110,26 @@ function calendarDay(date: string): CalendarDay {
   const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
   if (date < min) return { date, open: false, reason: 'Cần đặt trước thời gian tối thiểu', slots: [] };
   if (date > max) return { date, open: false, reason: 'Quá xa so với thời gian được đặt trước', slots: [] };
+  const closure = db.storeClosures?.find((c) => c.date === date) ?? db.recurringClosures?.find((c) => c.date === date.slice(5));
+  if (closure) return { date, open: false, reason: closure.reason, slots: [] };
   if (weekday === weekdayClosed) return { date, open: false, reason: 'Cửa hàng nghỉ', slots: [] };
   return { date, open: true, reason: null, slots: [{ id: 'morning', label: '09:00 đến 12:00' }, { id: 'afternoon', label: '14:00 đến 18:00' }] };
+}
+
+/** T11: open bookings meeting the customer on a closed day, as the backend lists them. */
+function closedDayBookings(): ClosedDayBooking[] {
+  const today = businessToday();
+  const closed = (iso: string) => {
+    const d = businessToday(new Date(iso));
+    return d >= today && Boolean(db.storeClosures?.some((c) => c.date === d) || db.recurringClosures?.some((c) => c.date === d.slice(5)));
+  };
+  return db.bookings
+    .filter((b) => ['PENDING_CONFIRMATION', 'CONFIRMED', 'PREPARING', 'RENTED'].includes(b.status))
+    .map((b) => ({
+      id: b.id, code: b.code, status: b.status, pickup_at: b.pickup_at, due_at: b.due_at,
+      on_pickup: b.status !== 'RENTED' && closed(b.pickup_at), on_due: closed(b.due_at),
+    }))
+    .filter((b) => b.on_pickup || b.on_due);
 }
 
 function schedule(input: BookingInput) {
@@ -1479,6 +1497,46 @@ export const handlers: HttpHandler[] = [
     db.policy = { ...body.policy, published_at: new Date().toISOString(), published_by: user.full_name };
     audit(user.full_name, 'policy.publish', 'policy', db.policy.version, body.reason);
     return json(db.policy, 201);
+  }),
+  get('/admin/store-calendar', () => {
+    requirePerm('policy.manage');
+    const today = businessToday();
+    const slots = [0, 2, 3, 4, 5, 6].flatMap((weekday) => [
+      { kind: 'COUNTER' as const, weekday, id: 'morning', start: '09:00', end: '12:00' },
+      { kind: 'COUNTER' as const, weekday, id: 'afternoon', start: '14:00', end: '18:00' },
+    ]);
+    return json({
+      timezone: 'Asia/Ho_Chi_Minh', slots,
+      closures: (db.storeClosures ?? []).filter((c) => c.date >= today).sort((a, b) => a.date.localeCompare(b.date)),
+      recurring_closures: [...(db.recurringClosures ?? [])].sort((a, b) => a.date.localeCompare(b.date)),
+      affected_bookings: closedDayBookings(),
+    });
+  }),
+  post('/admin/store-calendar/:kind', async ({ params, request }) => {
+    const { user } = requirePerm('policy.manage');
+    const body = await request.json() as StoreClosure;
+    const recurring = params.kind === 'recurring-closures';
+    const valid = recurring ? /^\d{2}-\d{2}$/.test(body.date) : /^\d{4}-\d{2}-\d{2}$/.test(body.date);
+    if (!valid || !body.reason?.trim()) throw new Refused(400, 'validation_failed');
+    if (!recurring && body.date < businessToday()) throw new Refused(400, 'calendar.closure_past');
+    const list = recurring ? (db.recurringClosures ??= []) : (db.storeClosures ??= []);
+    if (list.some((c) => c.date === body.date)) throw new Refused(409, 'calendar.already_closed');
+    list.push({ date: body.date, reason: body.reason.trim() });
+    audit(user.full_name, recurring ? 'store.recurring_closure_added' : 'store.closure_added', recurring ? 'store_recurring_closure' : 'store_closure', body.date, body.reason);
+    const hit = (iso: string) => (recurring ? businessToday(new Date(iso)).slice(5) : businessToday(new Date(iso))) === body.date;
+    return json({ closure: body, affected_bookings: closedDayBookings().filter((b) => (b.on_pickup && hit(b.pickup_at)) || (b.on_due && hit(b.due_at))) }, 201);
+  }),
+  del('/admin/store-calendar/:kind/:date', async ({ params, request }) => {
+    const { user } = requirePerm('policy.manage');
+    const { reason } = await request.json() as { reason: string };
+    if (!reason?.trim()) throw new Refused(400, 'validation_failed');
+    const recurring = params.kind === 'recurring-closures';
+    const list = recurring ? (db.recurringClosures ??= []) : (db.storeClosures ??= []);
+    const i = list.findIndex((c) => c.date === params.date);
+    if (i < 0) throw new Refused(404, 'calendar.not_closed');
+    list.splice(i, 1);
+    audit(user.full_name, recurring ? 'store.recurring_closure_removed' : 'store.closure_removed', recurring ? 'store_recurring_closure' : 'store_closure', String(params.date), reason);
+    return new HttpResponse(null, { status: 204 });
   }),
   get('/admin/promotions', () => { requirePerm('promotion.manage'); return json(db.campaigns); }),
   post('/admin/promotions', async ({ request }) => {

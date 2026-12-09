@@ -1021,6 +1021,32 @@ export interface AuditEvent {
   changes: Record<string, string>;
 }
 
+/** T11: one closure of the store; `date` is YYYY-MM-DD, or MM-DD for a yearly closure. */
+export interface StoreClosure {
+  date: string;
+  reason: string;
+}
+
+/** T11: an open booking whose pickup or return falls on a closed day (D25: staff reschedule it). */
+export interface ClosedDayBooking {
+  id: string;
+  code: string;
+  status: BookingStatus;
+  pickup_at: string;
+  due_at: string;
+  on_pickup: boolean;
+  on_due: boolean;
+}
+
+/** T11: the store calendar page. Slots change only through cmd/policy; weekday 0 is Sunday. */
+export interface StoreCalendarAdmin {
+  timezone: string;
+  slots: { kind: 'COUNTER' | 'DELIVERY'; weekday: number; id: string; start: string; end: string }[];
+  closures: StoreClosure[];
+  recurring_closures: StoreClosure[];
+  affected_bookings: ClosedDayBooking[];
+}
+
 /** Field values are what rentals.Policy stores, in display-friendly units. */
 export interface PolicyDocument {
   version: string;

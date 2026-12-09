@@ -121,7 +121,7 @@ func newAPI(t *testing.T, o options) *api {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bookingMail, err := notifications.NewBookingMail(emails.Apply(notifications.WithOutboxClock(shop.Now)), "Cửa hàng thử", "shop@example.test",
+	bookingMail, err := notifications.NewBookingMail(emails.Apply(notifications.WithOutboxClock(shop.Now)), "Cửa hàng thử", "shop@example.test", "",
 		func(ctx context.Context, q postgres.Querier, id identity.UserID) (string, error) {
 			people, err := identitypg.Contacts(ctx, q, []identity.UserID{id})
 			if err != nil {
