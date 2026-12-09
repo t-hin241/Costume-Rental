@@ -28,6 +28,8 @@ export const authApi = {
   mfaSetup: () => api<MFAEnrollment>('/auth/mfa/setup', { method: 'POST' }),
   mfaConfirm: (code: string) => api<{ recovery_codes: string[] }>('/auth/mfa/setup/confirm', { method: 'POST', body: { code } }),
   mfaDisable: (code: string) => api<void>('/auth/mfa/disable', { method: 'POST', body: { code } }),
+  mfaRecoveryCodes: (password: string, code: string) =>
+    api<{ recovery_codes: string[] }>('/auth/mfa/recovery-codes', { method: 'POST', body: { password, code } }),
 };
 
 export const accessApi = {

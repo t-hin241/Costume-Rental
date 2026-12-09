@@ -866,3 +866,60 @@ func TestListsReportBadPaging(t *testing.T) {
 	s.send(nil, "GET", "/catalog/offerings?kind=NOPE", "", http.StatusBadRequest)
 	s.send(s.customer, "GET", "/me/bookings?scope=everything", "", http.StatusBadRequest)
 }
+
+// Decision D60: admins create member discounts with a completed-bookings rule;
+// a signed-in customer's quote counts their history, as placing does, and a
+// guest's quote does not.
+func TestMemberDiscountForCustomersWithCompletedBookings(t *testing.T) {
+	s := newShop(t)
+	s.f.Assets(s.c.JacketM, 3)
+	member := func(rule string, status string) string {
+		return `{"code":"","name":"Khách quen","type":"MEMBER_DISCOUNT","status":"` + status + `","value_type":"PERCENT","percent":10,"amount":null,
+			"valid_from":"2026-11-01","valid_until":"2026-11-30","combinable":false,"usage_limit":null` + rule + `}`
+	}
+	s.expect(s.do(call{method: "POST", path: "/api/v1/admin/promotions", body: member("", "ACTIVE"), cookie: s.a}), http.StatusBadRequest, "promotions.campaign_invalid")
+	created := decode[struct {
+		ID   string `json:"id"`
+		Rule *int   `json:"min_completed_bookings"`
+	}](t, s.send(s.a, "POST", "/admin/promotions", member(`,"min_completed_bookings":1`, "ACTIVE"), http.StatusCreated))
+	if created.Rule == nil || *created.Rule != 1 {
+		t.Fatalf("created = %+v", created)
+	}
+	// The package's tests share one database: end it afterwards.
+	t.Cleanup(func() {
+		s.send(s.a, "PUT", "/admin/promotions/"+created.ID, member(`,"min_completed_bookings":1`, "ENDED"), http.StatusOK)
+	})
+
+	q := strings.Replace(s.order(s.c.JacketM, "2026-11-11", "", ""), `"request_key":"",`, "", 1)
+	discount := func(cookie *http.Cookie) int64 {
+		t.Helper()
+		return decode[struct {
+			Discount moneyBody `json:"discount_total"`
+		}](t, s.send(cookie, "POST", "/quotes", q, http.StatusOK)).Discount.Amount
+	}
+	if d := discount(s.customer); d != 0 {
+		t.Fatalf("no completed booking: %d", d)
+	}
+	done := s.place(s.customer, "done", "")
+	if _, err := s.f.Pool.Exec(context.Background(), `UPDATE bookings SET status = 'COMPLETED', completed_at = now() WHERE id = $1`, done.ID); err != nil {
+		t.Fatal(err)
+	}
+	if d := discount(s.customer); d != 5_000 {
+		t.Fatalf("signed-in quote after a completed booking: %d, want 5000", d)
+	}
+	if d := discount(nil); d != 0 {
+		t.Fatalf("guest quote: %d", d)
+	}
+	if d := discount(&http.Cookie{Name: "__Host-session", Value: "forged"}); d != 0 {
+		t.Fatalf("quote with a forged session: %d", d)
+	}
+	placed := decode[struct {
+		Finance struct {
+			RentTotal     moneyBody `json:"rent_total"`
+			DiscountTotal moneyBody `json:"discount_total"`
+		} `json:"finance"`
+	}](t, s.send(s.customer, "POST", "/bookings", s.order(s.c.JacketM, "2026-11-11", "member", ""), http.StatusCreated))
+	if placed.Finance.DiscountTotal.Amount != 5_000 {
+		t.Fatalf("placed finance = %+v", placed.Finance)
+	}
+}

@@ -429,3 +429,27 @@ func sameSet(a, b []inventory.AssetID) bool {
 	}
 	return slices.Equal(x, y)
 }
+
+// PayableOnline reports whether the customer may pay this booking online now
+// (decision D57): a hold still running, or a confirmed booking not handed over
+// yet. Later payments (fees, a modification's increase) go through the shop.
+func (b *Booking) PayableOnline(now time.Time) bool {
+	switch b.Status {
+	case StatusPendingConfirmation:
+		return now.Before(b.HoldExpiresAt)
+	case StatusConfirmed, StatusPreparing:
+		return true
+	}
+	return false
+}
+
+// OnlinePaymentDeadline is when an online payment started now stops being
+// waited for: after ttl, and never after the hold of a pending booking, so a
+// payment cannot arrive for a booking already released.
+func (b *Booking) OnlinePaymentDeadline(now time.Time, ttl time.Duration) time.Time {
+	end := now.Add(ttl)
+	if b.Status == StatusPendingConfirmation && b.HoldExpiresAt.Before(end) {
+		end = b.HoldExpiresAt
+	}
+	return end.UTC()
+}

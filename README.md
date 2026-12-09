@@ -149,6 +149,10 @@ Cấu hình và runbook triển khai nằm trên branch `develop`, không có tr
 
 Migration chạy bằng `cmd/migrate` trước khi nhận traffic. Không sửa migration đã triển khai, chỉ thêm migration mới.
 
+Thanh toán trực tuyến qua payOS (QR chuyển khoản): đặt `PAYOS_CLIENT_ID`, `PAYOS_API_KEY`, `PAYOS_CHECKSUM_KEY` của kênh thanh toán và đăng ký webhook `https://<địa chỉ API>/api/v1/webhooks/payments/payos` trên my.payos.vn. Để trống thì khách trả tại quầy hoặc chuyển khoản. payOS không có API hoàn tiền nên tiền hoàn luôn chuyển khoản tay.
+
+Giám sát: đặt `METRICS_ADDR` (ví dụ `127.0.0.1:9100`) để API phục vụ chỉ số dạng Prometheus ở `/metrics` trên một cổng riêng: request và lỗi theo route, độ trễ, lượt chạy của từng job nền, kết nối database, khoản thu cần kiểm tra, hoàn tiền thất bại, email chưa gửi được. Cổng này chỉ để trong mạng nội bộ, không mở ra ngoài. Chạy nhiều instance API thì mỗi lượt job nền chỉ một instance làm.
+
 ## Bảo mật
 
 - Mật khẩu băm bằng Argon2id. Session nằm trong cookie `HttpOnly`, `Secure`, `SameSite=Lax`, tiền tố `__Host-`, được xoay vòng khi đăng nhập và thu hồi khi đăng xuất hoặc đổi quyền.

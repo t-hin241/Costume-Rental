@@ -469,3 +469,13 @@ func AppendTransition(ctx context.Context, q postgres.Querier, t rentals.Transit
 	}
 	return nil
 }
+
+// CompletedBookings counts the customer's completed bookings, for the member
+// discount rule (decision D60).
+func CompletedBookings(ctx context.Context, q postgres.Querier, customer identity.UserID) (int, error) {
+	var n int
+	if err := q.QueryRow(ctx, `SELECT count(*) FROM bookings WHERE customer_id = $1 AND status = 'COMPLETED'`, customer).Scan(&n); err != nil {
+		return 0, fmt.Errorf("completed bookings of %s: %w", customer, err)
+	}
+	return n, nil
+}

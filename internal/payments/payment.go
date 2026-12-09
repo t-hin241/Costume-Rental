@@ -289,3 +289,80 @@ func ptr(t time.Time) *time.Time {
 	u := t.UTC()
 	return &u
 }
+
+// OnlinePurpose is what an online payment pays for (decision D57).
+type OnlinePurpose string
+
+const (
+	// PurposeReservation pays the reservation deposit still owed.
+	PurposeReservation OnlinePurpose = "RESERVATION"
+	// PurposeFull pays everything still owed: reservation deposit first, then
+	// rent and fees, then the security deposit.
+	PurposeFull OnlinePurpose = "FULL"
+)
+
+// OnlineOption is an amount the customer may pay online now, already split
+// over the buckets the payment will fill.
+type OnlineOption struct {
+	Purpose  OnlinePurpose
+	Amount   money.Money
+	Portions []Portion
+}
+
+// OnlineOptions lists what the customer may pay online now, counting payments
+// in progress so a second checkout never asks for the same money. The
+// reservation deposit is offered alone only when it is less than everything
+// owed; nothing owed gives no option.
+func (l *Ledger) OnlineOptions() []OnlineOption {
+	s := l.Summary()
+	reservation := max(s.collectable(BucketReservation), 0)
+	rent := max(s.collectable(BucketRental), 0)
+	if s.creditsRent {
+		// The reservation is part of the rent: what it pays is not owed twice.
+		rent = max(rent-reservation, 0)
+	}
+	security := max(s.collectable(BucketSecurity), 0)
+	var full []Portion
+	for _, p := range []struct {
+		bucket Bucket
+		amount int64
+	}{{BucketRental, rent}, {BucketReservation, reservation}, {BucketSecurity, security}} {
+		if p.amount > 0 {
+			full = append(full, Portion{Bucket: p.bucket, Amount: l.money(p.amount)})
+		}
+	}
+	total := rent + reservation + security
+	if total == 0 {
+		return nil
+	}
+	out := make([]OnlineOption, 0, 2)
+	if reservation > 0 && reservation < total {
+		out = append(out, OnlineOption{Purpose: PurposeReservation, Amount: l.money(reservation),
+			Portions: []Portion{{Bucket: BucketReservation, Amount: l.money(reservation)}}})
+	}
+	return append(out, OnlineOption{Purpose: PurposeFull, Amount: l.money(total), Portions: full})
+}
+
+// OnlineOption returns the option for a purpose, or ErrExceedsOutstanding
+// when nothing can be paid online for it now.
+func (l *Ledger) OnlineOption(purpose OnlinePurpose) (OnlineOption, error) {
+	if purpose != PurposeReservation && purpose != PurposeFull {
+		return OnlineOption{}, domainerr.Invalid("purpose", "RESERVATION or FULL")
+	}
+	for _, o := range l.OnlineOptions() {
+		if o.Purpose == purpose {
+			return o, nil
+		}
+	}
+	return OnlineOption{}, fmt.Errorf("online %s: %w", purpose, ErrExceedsOutstanding)
+}
+
+// PendingGatewayPayment returns the payment if it is a gateway payment still
+// pending, so a second checkout reuses the session already open.
+func (l *Ledger) PendingGatewayPayment(id PaymentID) (Payment, bool) {
+	i := slices.IndexFunc(l.Payments, func(p Payment) bool { return p.ID == id })
+	if i < 0 || l.Payments[i].Status != PaymentPending || l.Payments[i].Method != MethodGateway {
+		return Payment{}, false
+	}
+	return l.Payments[i], true
+}

@@ -23,10 +23,12 @@ type Line struct {
 	Subtotal   money.Money
 }
 
-// Customer is who the booking is for, with the segments they belong to.
+// Customer is who the booking is for. CompletedBookings is how many of their
+// bookings were completed, read by the backend in the pricing transaction
+// (decision D60); a guest has none.
 type Customer struct {
-	ID       identity.UserID
-	Segments []string
+	ID                identity.UserID
+	CompletedBookings int
 }
 
 // Usage counts active redemptions of a campaign, read under lock.
@@ -78,8 +80,13 @@ type Applied struct {
 	Percent         int
 	Amount          money.Money
 	Funding         Funding
-	Total           money.Money
-	Allocations     []Allocation
+	// MinCompletedBookings and CustomerCompletedBookings record, for a
+	// member discount, the rule and what the customer had when it applied
+	// (D60): a later change of either leaves the booking as it is.
+	MinCompletedBookings      int `json:",omitempty"`
+	CustomerCompletedBookings int `json:",omitempty"`
+	Total                     money.Money
+	Allocations               []Allocation
 }
 
 // ManualApplied records a manual adjustment with before/after amounts.
@@ -166,6 +173,9 @@ func Price(req Request) (Result, error) {
 			CampaignID: c.ID, CampaignVersion: c.Version, PolicyVersion: c.PolicyVersion, Code: c.Code, Name: c.Name,
 			Type: c.Type, ValueType: c.ValueType, Percent: c.Percent, Amount: c.Amount, Funding: c.Funding,
 		}
+		if c.Type == TypeMember {
+			a.MinCompletedBookings, a.CustomerCompletedBookings = c.MinCompletedBookings, req.Customer.CompletedBookings
+		}
 		var total int64
 		for i, v := range allocs {
 			if v == 0 {
@@ -227,7 +237,7 @@ func applicable(req Request) ([]Campaign, error) {
 		if c.Type == TypeCoupon || !c.live(req.Now) || c.Validate() != nil || c.Currency() != req.Currency {
 			continue
 		}
-		if c.Type == TypeMember && !slices.Contains(req.Customer.Segments, c.EligibleSegment) {
+		if c.Type == TypeMember && (req.Customer.ID == "" || req.Customer.CompletedBookings < c.MinCompletedBookings) {
 			continue
 		}
 		if !c.meetsMinimum(req.Lines) || limitReached(c, req.Usage[c.ID]) {

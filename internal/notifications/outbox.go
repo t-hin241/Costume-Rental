@@ -241,3 +241,31 @@ func redact(msg, recipient string) string {
 	}
 	return msg
 }
+
+// OutboxHealth is what operators watch in the email outbox.
+type OutboxHealth struct {
+	Pending  int // waiting to be sent
+	Retrying int // waiting after at least one failed attempt
+	Failed   int // given up (kept until purged after Keep)
+	// OldestPending is how long the oldest waiting message has waited.
+	OldestPending time.Duration
+}
+
+// ReadOutboxHealth counts the outbox rows by state, for the metrics.
+func ReadOutboxHealth(ctx context.Context, q postgres.Querier, now time.Time) (OutboxHealth, error) {
+	var h OutboxHealth
+	var oldest *time.Time
+	err := q.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE status = 'PENDING'),
+		       count(*) FILTER (WHERE status = 'PENDING' AND attempts > 0),
+		       count(*) FILTER (WHERE status = 'FAILED'),
+		       min(created_at) FILTER (WHERE status = 'PENDING')
+		FROM notification_outbox`).Scan(&h.Pending, &h.Retrying, &h.Failed, &oldest)
+	if err != nil {
+		return OutboxHealth{}, fmt.Errorf("outbox health: %w", err)
+	}
+	if oldest != nil {
+		h.OldestPending = max(now.Sub(*oldest), 0)
+	}
+	return h, nil
+}

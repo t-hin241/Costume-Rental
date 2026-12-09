@@ -1116,6 +1116,8 @@ export interface Campaign {
   combinable: boolean;
   used: number;
   usage_limit: number | null;
+  /** Member discounts only (D60): completed bookings a customer needs. */
+  min_completed_bookings: number | null;
 }
 
 // ---- CONTRACT: revenue and reconciliation (decision D41) ----

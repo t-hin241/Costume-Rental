@@ -58,12 +58,14 @@ function CampaignDialog({ campaign, onClose }: { campaign: Campaign | null; onCl
   const [until, setUntil] = useState(toDate(campaign?.valid_until));
   const [limit, setLimit] = useState(campaign?.usage_limit ? String(campaign.usage_limit) : '');
   const [combinable, setCombinable] = useState(campaign?.combinable ?? false);
+  const [completed, setCompleted] = useState(campaign?.min_completed_bookings ? String(campaign.min_completed_bookings) : '');
 
   const save = useAction(() => adminApi.saveCampaign(campaign?.id ?? null, {
     name: name.trim(), code: code.trim().toUpperCase(), type, status, value_type: valueType,
     percent: valueType === 'PERCENT' ? Number(amount) : null,
     amount: valueType === 'FIXED_AMOUNT' ? { amount: Number(amount), currency: 'VND' } : null,
     valid_from: from, valid_until: until, combinable, usage_limit: limit ? Number(limit) : null,
+    min_completed_bookings: type === 'MEMBER_DISCOUNT' ? Number(completed) : null,
   }), { inline: true, success: 'Đã lưu chương trình.', invalidate: [['admin', 'campaigns']], onSuccess: onClose });
 
   const submit = (e: FormEvent) => {
@@ -78,13 +80,15 @@ function CampaignDialog({ campaign, onClose }: { campaign: Campaign | null; onCl
           <Field label="Tên chương trình" required><Input value={name} required maxLength={120} onChange={(e) => setName(e.target.value)} /></Field>
           <Field label="Loại" required>
             <Select value={type} onChange={(e) => setType(e.target.value as CampaignType)}>
-              {Object.entries(campaignType)
-                // Member discounts need a customer segment, which has no screen yet.
-                .filter(([v]) => v !== 'MEMBER_DISCOUNT' || campaign?.type === v)
-                .map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              {Object.entries(campaignType).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </Select>
           </Field>
           {type === 'COUPON' && <Field label="Mã giảm giá" required><Input value={code} required maxLength={40} onChange={(e) => setCode(e.target.value)} /></Field>}
+          {type === 'MEMBER_DISCOUNT' && (
+            <Field label="Số đơn đã hoàn tất tối thiểu" required hint="Khách đã hoàn tất ít nhất chừng này đơn thì được giảm, tự áp khi đặt.">
+              <Input type="number" min={1} max={1000} step={1} value={completed} required onChange={(e) => setCompleted(e.target.value)} />
+            </Field>
+          )}
           <Field label="Trạng thái" required>
             <Select value={status} onChange={(e) => setStatus(e.target.value as CampaignStatus)}>
               {Object.entries(campaignStatus).map(([v, s]) => <option key={v} value={v}>{s.label}</option>)}

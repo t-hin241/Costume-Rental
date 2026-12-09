@@ -14,6 +14,9 @@ var (
 	ErrMFAAlreadyEnabled  = domainerr.New(domainerr.KindInvalidState, "identity.mfa_already_enabled", "two-factor authentication is already enabled")
 	ErrMFANotEnabled      = domainerr.New(domainerr.KindInvalidState, "identity.mfa_not_enabled", "two-factor authentication is not enabled")
 	ErrMFARequired        = domainerr.New(domainerr.KindForbidden, "identity.mfa_required", "two-factor authentication is mandatory for this account")
+	// ErrMFASessionRequired: the action needs a session that passed the
+	// second factor at login (decision D59).
+	ErrMFASessionRequired = domainerr.New(domainerr.KindForbidden, "identity.mfa_session_required", "sign in again with your second factor to do this")
 	ErrMFAUnavailable     = domainerr.New(domainerr.KindInvalidState, "identity.mfa_unavailable", "two-factor authentication is not configured on this server")
 )
 

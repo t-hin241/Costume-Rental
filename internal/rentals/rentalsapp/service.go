@@ -40,6 +40,8 @@ type Service struct {
 	now    func() time.Time
 	newID  func() string
 	notify Notifier
+	// gateway enables online payment (decision D57); nil = counter only.
+	gateway *GatewayConfig
 }
 
 // Option customises a Service.

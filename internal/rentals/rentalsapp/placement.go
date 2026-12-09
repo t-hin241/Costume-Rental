@@ -329,6 +329,13 @@ func (s *Service) price(ctx context.Context, q postgres.Querier, customer identi
 	if req.Usage, err = promotionspg.Usage(ctx, q, customer); err != nil {
 		return nil, err
 	}
+	// The member rule counts completed bookings, read here, never sent by
+	// the client (D60). A guest's quote has no customer and gets none.
+	if customer != "" && slices.ContainsFunc(req.Automatic, func(c promotions.Campaign) bool { return c.Type == promotions.TypeMember }) {
+		if req.Customer.CompletedBookings, err = rentalspg.CompletedBookings(ctx, q, customer); err != nil {
+			return nil, err
+		}
+	}
 	res, err := promotions.Price(req)
 	if err != nil {
 		return nil, err
@@ -449,6 +456,17 @@ type QuoteResult struct {
 // only enforced when placing.
 func (s *Service) Quote(ctx context.Context, in PlaceInput) (QuoteResult, error) {
 	return s.quote(ctx, "quote", in, false)
+}
+
+// QuoteFor prices a request for a signed-in customer exactly as placing it
+// would: their coupon uses and their completed bookings for a member
+// discount (decision D60). Anyone who cannot book for themselves gets the
+// guest quote.
+func (s *Service) QuoteFor(ctx context.Context, p identity.Principal, in PlaceInput) (QuoteResult, error) {
+	if p.UserID == "" || !p.Can(identity.PermBookingCreateOwn) {
+		return s.Quote(ctx, in)
+	}
+	return s.quote(ctx, p.UserID, in, false)
 }
 
 // QuoteAtCounter prices a booking staff would place for customer at the

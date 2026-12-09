@@ -394,7 +394,7 @@ func (s *Service) SaveCampaign(ctx context.Context, p identity.Principal, id pro
 			in.Version = current.Version + 1
 			in.MaxDiscount, in.MinimumEligibleAmount = current.MaxDiscount, current.MinimumEligibleAmount
 			in.EligibleItemIDs, in.EligibleBundleIDs = current.EligibleItemIDs, current.EligibleBundleIDs
-			in.EligibleSegment, in.UsageLimitPerCustomer = current.EligibleSegment, current.UsageLimitPerCustomer
+			in.UsageLimitPerCustomer = current.UsageLimitPerCustomer
 		}
 		if in.MinimumEligibleAmount == (money.Money{}) {
 			in.MinimumEligibleAmount = money.Zero(money.VND)

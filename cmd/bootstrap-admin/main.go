@@ -5,6 +5,15 @@
 // line of standard input so it never appears in arguments or shell history:
 //
 //	DATABASE_URL=postgres://... go run ./cmd/bootstrap-admin -email owner@example.vn < password.txt
+//
+// With -reset-mfa it instead removes the second factor of the only active
+// administrator, who lost both the authenticator and the recovery codes
+// (decision D59), ends their sessions and audits it with the reason. It
+// refuses while another active administrator exists (that admin resets it
+// from /admin). The password stays unchanged; the admin enrols TOTP again at
+// the next login:
+//
+//	DATABASE_URL=postgres://... go run ./cmd/bootstrap-admin -email owner@example.vn -reset-mfa -reason "lost phone"
 package main
 
 import (
@@ -26,7 +35,18 @@ import (
 
 func main() {
 	email := flag.String("email", "", "administrator email")
+	resetMFA := flag.Bool("reset-mfa", false, "remove the second factor of the only active administrator instead")
+	reason := flag.String("reason", "", "why the second factor is reset (required with -reset-mfa)")
 	flag.Parse()
+	if *resetMFA {
+		id, err := recoverMFA(*email, *reason)
+		if err != nil {
+			slog.Error("second factor not reset", "error", err)
+			os.Exit(1)
+		}
+		slog.Info("second factor removed; enrol again at the next login", "user_id", id)
+		return
+	}
 	id, err := run(*email)
 	if err != nil {
 		slog.Error("bootstrap failed", "error", err)
@@ -39,38 +59,63 @@ func run(email string) (string, error) {
 	if email == "" {
 		return "", errors.New("-email is required")
 	}
-	env := envconfig.New()
-	dsn := env.Required("DATABASE_URL")
-	authCfg := env.Auth()
-	if err := env.Err(); err != nil {
-		return "", err
-	}
 	fmt.Fprintln(os.Stderr, "password (first line of stdin):")
 	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if err != nil && line == "" {
 		return "", fmt.Errorf("read password: %w", err)
 	}
 	password := strings.TrimRight(line, "\r\n")
-
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	pool, err := postgres.Open(ctx, postgres.Config{DSN: dsn, ConnectTimeout: 5 * time.Second, StatementTimeout: 10 * time.Second})
+	auth, closeDB, err := connect(ctx)
 	if err != nil {
 		return "", err
 	}
-	defer pool.Close()
-	hasher, err := argon2id.New(argon2id.OWASP, 1)
-	if err != nil {
-		return "", err
-	}
-	// No secret box: bootstrapping never touches TOTP; the admin enrols
-	// at first login.
-	auth, err := identityapp.NewAuth(identityapp.New(pool), authCfg, hasher, noMail{}, nil)
-	if err != nil {
-		return "", err
-	}
+	defer closeDB()
 	id, err := auth.BootstrapAdmin(ctx, email, password)
 	return string(id), err
+}
+
+func recoverMFA(email, reason string) (string, error) {
+	if email == "" || strings.TrimSpace(reason) == "" {
+		return "", errors.New("-email and -reason are required with -reset-mfa")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	auth, closeDB, err := connect(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer closeDB()
+	id, err := auth.RecoverLastAdminMFA(ctx, email, reason)
+	return string(id), err
+}
+
+// connect opens the database from the environment.
+func connect(ctx context.Context) (*identityapp.Auth, func(), error) {
+	env := envconfig.New()
+	dsn := env.Required("DATABASE_URL")
+	authCfg := env.Auth()
+	if err := env.Err(); err != nil {
+		return nil, nil, err
+	}
+	pool, err := postgres.Open(ctx, postgres.Config{DSN: dsn, ConnectTimeout: 5 * time.Second, StatementTimeout: 10 * time.Second})
+	if err != nil {
+		return nil, nil, err
+	}
+	hasher, err := argon2id.New(argon2id.OWASP, 1)
+	if err != nil {
+		pool.Close()
+		return nil, nil, err
+	}
+	// No secret box: neither bootstrapping nor the reset reads a TOTP
+	// secret; the admin enrols at the next login.
+	auth, err := identityapp.NewAuth(identityapp.New(pool), authCfg, hasher, noMail{}, nil)
+	if err != nil {
+		pool.Close()
+		return nil, nil, err
+	}
+	return auth, pool.Close, nil
 }
 
 // noMail: bootstrapping sends no email.

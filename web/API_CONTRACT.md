@@ -2,7 +2,7 @@
 
 Tài liệu này mô tả API mà giao diện đang dùng và phần còn chờ tích hợp bên ngoài. Kiểu dữ liệu chi tiết nằm ở [src/lib/api/types.ts](src/lib/api/types.ts), danh sách lời gọi ở [src/lib/api/endpoints.ts](src/lib/api/endpoints.ts). Mock trong `src/mocks/` chỉ minh họa hợp đồng, không phải chính sách.
 
-Trạng thái ngày 2026-12-08: backend phục vụ mọi endpoint trong mục 2. Riêng thanh toán trực tuyến và giao nhận tận nơi chưa chạy, xem mục 3.
+Trạng thái ngày 2026-12-09: backend phục vụ mọi endpoint trong mục 2. Thanh toán trực tuyến (payOS) có code nhưng bật khi triển khai có credential; giao nhận tận nơi chờ cấu hình, xem mục 3.
 
 ## 1. Quy ước chung
 
@@ -27,6 +27,7 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 | Phương thức, đường dẫn | Màn hình |
 |---|---|
 | Các route `/auth/*` | Đăng nhập, đăng ký, xác minh email, quên mật khẩu, MFA, bảo mật |
+| `POST /auth/mfa/recovery-codes` | Đăng nhập, `{ password, code }`; `code` là mã từ ứng dụng (mã khôi phục bị từ chối). Session phải đã qua MFA (`403 identity.mfa_session_required`); sai mật khẩu `400` field `password`, sai mã `400 identity.invalid_mfa_code`; chưa bật MFA `409 identity.mfa_not_enabled`; chung hạn mức thao tác MFA 10/15 phút/người. Trả `{ recovery_codes }` (10 mã mới, hiện một lần); mã cũ hết hiệu lực (D59) |
 | `GET /admin/users/{id}`, `PUT`/`DELETE /admin/users/{id}/roles/{role}` | Người dùng |
 | `POST /admin/users/{id}/lock`, `/unlock`, `/mfa-reset` | Người dùng. Tài khoản `CLOSED` (đóng theo yêu cầu, D50) không mở khóa được: `409 identity.account_closed` |
 | `GET`/`POST /admin/permission-matrix` | Phân quyền |
@@ -46,7 +47,7 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 | `GET /policies/terms` | Điều khoản thuê đang hiệu lực: `{ terms: { version, title, body } \| null }` (D50) |
 | `GET /media/{name}` | Ảnh đã tải lên, cache lâu dài vì tên ngẫu nhiên và file không đổi |
 | `POST /availability` | Kiểm tra tham khảo, có giới hạn tần suất theo IP |
-| `POST /quotes` | Báo giá đủ các khoản, có giới hạn tần suất theo IP |
+| `POST /quotes` | Báo giá đủ các khoản, có giới hạn tần suất theo IP. Có session khách thì tính theo khách đó (lượt coupon, ưu đãi thành viên D60) như lúc đặt; không có hoặc session không hợp lệ thì báo giá như khách vãng lai |
 
 `POST /bookings`, `/availability`, `/quotes` nhận `address` (`recipient_name`, `phone`, `line`, `ward_code`) khi có chiều `COURIER`; thiếu thì `400`, phường ngoài khu vực thì `400 delivery.out_of_service_area`, không có ngoại lệ (D42). Tỉnh lấy theo khu vực của phường.
 
@@ -168,7 +169,7 @@ Chỉ đơn giao tận nơi đã được hãng giao, trong `complaint_window` (
 | `GET /admin/store-calendar` | `policy.manage`. Trang Lịch cửa hàng (T11): `slots[]` `{ kind: COUNTER\|DELIVERY, weekday (0 = Chủ nhật), id, start, end }` chỉ đọc (đổi bằng `cmd/policy`); `closures[]` `{ date: YYYY-MM-DD, reason }` từ hôm nay; `recurring_closures[]` `{ date: MM-DD, reason }`; `affected_bookings[]` `{ id, code, status, pickup_at, due_at, on_pickup, on_due }` là đơn mở (chờ xác nhận, đã xác nhận, đang chuẩn bị, đang thuê) có lúc nhận hoặc hạn trả rơi vào ngày nghỉ từ hôm nay, tối đa 200; đơn đang thuê chỉ xét hạn trả |
 | `POST /admin/store-calendar/closures` `{ date: YYYY-MM-DD, reason }`, `POST /admin/store-calendar/recurring-closures` `{ date: MM-DD, reason }` | `policy.manage`. `reason` (tối đa 200 ký tự) hiện cho khách trên lịch đặt đơn. Đơn đã đặt giữ lịch (D25); trả `201 { closure, affected_bookings }` gồm các đơn rơi vào ngày vừa thêm. Ngày trước hôm nay `400 calendar.closure_past`, đã nghỉ `409 calendar.already_closed`. Có audit |
 | `DELETE /admin/store-calendar/closures/{YYYY-MM-DD}`, `DELETE /admin/store-calendar/recurring-closures/{MM-DD}` (body bắt buộc `reason`) | `policy.manage`. Mở lại ngày đó; `204`. Ngày chưa nghỉ `404 calendar.not_closed`, ngày trước hôm nay `400 calendar.closure_past`. Có audit |
-| `GET`/`POST`/`PUT /admin/promotions` | `promotion.manage`. `valid_until` là ngày cuối còn hiệu lực |
+| `GET`/`POST`/`PUT /admin/promotions` | `promotion.manage`. `valid_until` là ngày cuối còn hiệu lực. `MEMBER_DISCOUNT` bắt buộc `min_completed_bookings` (1–1000, số đơn đã hoàn tất tối thiểu, D60), loại khác trả `null`; thiếu thì `400 promotions.campaign_invalid` |
 | `GET /admin/tax/profiles` | `revenue.read` hoặc `tax.manage`. Lịch sử hồ sơ thuế, cũ nhất trước (D41) |
 | `POST /admin/tax/profiles` | `tax.manage`. `{ version, annual_revenue_threshold, threshold_effective_from, warning_percents, effective_from }`; mốc tăng dần trong 1..99. Phiên bản đầu được bắt đầu trong quá khứ; sau đó phải từ hôm nay (`409 tax.profile_retroactive`); tự đóng phiên bản đang mở. Trả `201` |
 | `GET /admin/revenue/year?year=` | `revenue.read`. Mặc định năm hiện tại. `has_profile: false` khi chưa có hồ sơ; `level` `BELOW`/`WARNING`/`EXCEEDED`, `mark` là mốc cao nhất đã chạm, `percent` làm tròn xuống, `pending_bookings` là số đơn đã kết thúc chưa ghi nhận |
@@ -188,23 +189,21 @@ Chỉ đơn giao tận nơi đã được hãng giao, trong `complaint_window` (
 
 | Phần | Hành vi hiện tại | Cần gì để chạy |
 |---|---|---|
-| Thanh toán trực tuyến | `online_payment_available: false`, `payment_options` rỗng. `POST /bookings/{id}/payment-sessions` và `GET /payment-sessions/{id}` trả `409 payments.gateway_unavailable`. Khách thanh toán tại quầy hoặc chuyển khoản, nhân viên ghi nhận | Chọn nhà cung cấp cổng, viết adapter và webhook (mục 4) |
+| Thanh toán trực tuyến | Có code (payOS, mục 4) nhưng tắt khi server chưa có `PAYOS_*`: `online_payment_available: false`, `payment_options` rỗng, `POST /bookings/{id}/payment-sessions` trả `409 payments.gateway_unavailable`, webhook trả `409`. Khách thanh toán tại quầy hoặc chuyển khoản | Đặt `PAYOS_*` và đăng ký webhook khi triển khai |
 | Giao nhận tận nơi | Chạy ở chế độ thủ công (D43) khi đã nạp `config/delivery.yaml`; file đã có khu vực và phường (D51) nhưng còn `???` ở địa chỉ cửa hàng nên chưa bật. Không tích hợp hãng vận chuyển (D44). Khiếu nại sau khi nhận (D47), mất/hỏng theo món, cước thực tế và nhắc chiều về (D48) đã chạy | Điền cấu hình rồi chạy `cmd/policy -delivery` |
-| Ưu đãi thành viên | Form không cho tạo `MEMBER_DISCOUNT` vì cần phân khúc khách | Định nghĩa phân khúc |
 
 ## 4. Thanh toán trực tuyến
 
-Giao diện đã làm theo mô hình hosted checkout; nhà cung cấp cổng chưa được chọn. Trong `dev:mock`, trang của cổng được thay bằng `src/mocks/MockGateway.tsx`, không có ô nhập thẻ và không vào bản production.
+Hosted checkout qua **payOS** (QR chuyển khoản, D57). Trang của cổng là trang payOS; trong `dev:mock` được thay bằng `src/mocks/MockGateway.tsx`, không vào bản production.
 
-1. `GET /bookings/{id}` trả `payment_options`: các số tiền khách được trả online lúc này, do backend tính. Rỗng thì giao diện không hiện phần thanh toán.
-2. `POST /bookings/{id}/payment-sessions` nhận `purpose`, `channel`, `idempotency_key`, **không nhận số tiền**. Backend tính số tiền, tạo payment `PENDING` và trả `checkout_url`.
-3. Trình duyệt chuyển sang `checkout_url` (chỉ chấp nhận `http`, `https`). Khách trả tiền trên trang của cổng.
-4. Cổng đưa khách về `/payment/return?session={id}`. Trang này gọi `GET /payment-sessions/{id}` mỗi 2 giây đến khi hết `PENDING`, và bỏ qua mọi tham số kết quả trên URL.
-5. Kết quả thật đến qua webhook của cổng: verify chữ ký, chống replay, rồi `ApplyPaymentEvent` kiểm tra reference, số tiền, currency. Sau đó gọi `autoConfirm` như khi thu tại quầy.
+1. `GET /store/info`: `online_payment_available: true`, `payment_methods` thêm `GATEWAY`, `payment_channels: ["BANK_QR"]` khi server có `PAYOS_*`. Khi `false`, giao diện quay về hướng dẫn tại cửa hàng theo `payment_instructions`.
+2. `GET /bookings/{id}` trả `payment_options: [{ purpose, amount }]` chỉ cho **khách chủ đơn**, khi đơn `PENDING_CONFIRMATION` còn giữ, `CONFIRMED` hoặc `PREPARING`. `RESERVATION` là tiền giữ lịch còn thiếu (chỉ có khi nhỏ hơn toàn bộ), `FULL` là mọi khoản còn phải thu. Khoản đang chờ thanh toán được trừ ra, nên đang có link mở thì mảng có thể rỗng.
+3. `POST /bookings/{id}/payment-sessions` `{ purpose, channel, idempotency_key }`, **không nhận số tiền** (field lạ `400`). Chỉ khách chủ đơn (người khác `403`). Trả `201` với session: `{ id, booking_id, booking_code, purpose, channel, amount, status, checkout_url, expires_at }`. Cùng `idempotency_key`, hoặc cùng `purpose` khi link còn mở, trả lại session đó. Lỗi: `409 payments.gateway_unavailable` (tắt), `409 payments.not_payable_online` (trạng thái đơn), `409 rentals.hold_expired` (còn dưới 2 phút giữ), `409 payments.exceeds_outstanding` (không còn gì để trả cho `purpose` này), `409 payments.gateway_failed` (payOS lỗi, thử lại), `409 payments.session_starting` (yêu cầu song song đang tạo link, thử lại), `400` khi `channel` không có trong `payment_channels`.
+4. Trình duyệt chuyển sang `checkout_url` (chỉ chấp nhận `http`, `https`). Link hết hạn ở `expires_at`: sau `PAYMENT_SESSION_TTL` (15 phút) và không quá giờ hết giữ của đơn.
+5. payOS đưa khách về `/payment/return?session={id}` (kèm tham số riêng của payOS, bị bỏ qua). Trang này gọi `GET /payment-sessions/{id}` mỗi 2 giây đến khi hết `PENDING`. Khách chủ đơn hoặc người có `payment.read` đọc được; người khác `404`. `status`: `PENDING`, `SUCCEEDED`, `EXPIRED` (hết hạn, hủy hoặc tạo link lỗi), `FAILED`.
+6. Kết quả thật đến qua `POST /api/v1/webhooks/payments/payos` (không cần session; xác thực bằng chữ ký payOS; rate limit 300/phút/IP). Chữ ký sai `401 payments.invalid_signature`. Đơn không tồn tại, giao dịch không thành công, sai số tiền hoặc sai link đều trả `200` và không ghi gì. Đúng thì ghi khoản thu một lần và tự xác nhận đơn `AUTO` đủ tiền. Job đối soát mỗi phút hỏi payOS cho link webhook bỏ sót hoặc đã quá hạn.
 
-Trạng thái session dùng `PaymentStatus` hiện có. Khoản `PENDING` được tính vào số đã thu tạm để chống trả trùng, nên gọi lại với cùng `purpose` khi đang có session mở phải trả session đó.
-
-`GET /store/info` bật tính năng bằng `online_payment_available`, kèm `payment_channels` (`ATM_CARD`, `INTL_CARD`, `E_WALLET`, `BANK_QR`). Khi `false`, giao diện quay về hướng dẫn tại cửa hàng theo `payment_instructions`.
+Hoàn tiền không đi qua payOS (không có API hoàn): mọi khoản hoàn là chuyển khoản tay (D32).
 
 ## 5. Cách tính trên dashboard
 

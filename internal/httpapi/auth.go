@@ -370,6 +370,33 @@ func (s *Server) mfaSetupConfirm(w http.ResponseWriter, r *http.Request, p ident
 	writeJSON(w, http.StatusOK, recoveryCodesResponse{RecoveryCodes: codes})
 }
 
+// regenerateRecoveryCodes replaces the user's recovery codes (D59); counted
+// against the same per-user limit as the other MFA actions.
+func (s *Server) regenerateRecoveryCodes(w http.ResponseWriter, r *http.Request, p identity.Principal, sess identity.Session) {
+	if err := s.limit(r, "mfa-user", string(p.UserID), s.cfg.RateLimits.MFAPerUser); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var req struct {
+		Password string `json:"password"`
+		Code     string `json:"code"`
+	}
+	if err := decodeJSON(w, r, &req, smallBody); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if err := checkCode(req.Code); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	codes, err := s.auth.RegenerateRecoveryCodes(r.Context(), p, sess, req.Password, req.Code)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, recoveryCodesResponse{RecoveryCodes: codes})
+}
+
 func (s *Server) mfaDisable(w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Session) {
 	code, err := s.decodeCode(w, r, p)
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -652,6 +653,67 @@ func (a *Auth) BootstrapAdmin(ctx context.Context, email, password string) (iden
 		return "", fmt.Errorf("bootstrap admin: %w", err)
 	}
 	return u.ID, nil
+}
+
+// ErrNotLastAdmin: another active administrator can reset the second factor
+// from the admin pages, so the server-side recovery refuses (decision D59).
+var ErrNotLastAdmin = domainerr.New(domainerr.KindConflict, "identity.not_last_admin",
+	"another active administrator exists; reset the second factor from the admin pages")
+
+// RecoverLastAdminMFA removes the second factor of the only active
+// administrator, who lost both the authenticator and the recovery codes, and
+// ends their sessions (decision D59). Only someone with access to the server
+// and the database can run it (cmd/bootstrap-admin -reset-mfa). It refuses
+// for anyone but an active administrator, and while another active
+// administrator exists. The admin enrols again at the next login.
+func (a *Auth) RecoverLastAdminMFA(ctx context.Context, email, reason string) (identity.UserID, error) {
+	normalized, err := identity.NormalizeEmail(email)
+	if err != nil {
+		return "", domainerr.Invalid("email", "must be a valid email address")
+	}
+	if strings.TrimSpace(reason) == "" {
+		return "", domainerr.Invalid("reason", "required")
+	}
+	system := identity.SystemActor("bootstrap-admin")
+	var id identity.UserID
+	err = postgres.InTx(ctx, a.svc.pool, func(tx pgx.Tx) error {
+		if err := identitypg.LockAdminSet(ctx, tx); err != nil {
+			return err
+		}
+		creds, err := identitypg.CredentialsByEmail(ctx, tx, normalized)
+		if err != nil {
+			return err
+		}
+		u, err := identitypg.LoadUser(ctx, tx, creds.UserID, true)
+		if err != nil {
+			return err
+		}
+		if u.Status != identity.UserActive || !slices.Contains(u.Roles, identity.RoleAdmin) {
+			return fmt.Errorf("%s is not an active administrator: %w", u.ID, identity.ErrForbidden)
+		}
+		n, err := identitypg.CountActiveAdmins(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if n > 1 {
+			return ErrNotLastAdmin
+		}
+		id = u.ID
+		if _, err := identitypg.DeleteMFA(ctx, tx, u.ID); err != nil {
+			return err
+		}
+		now := a.svc.now().UTC()
+		revoked, err := identitypg.RevokeUserSessions(ctx, tx, u.ID, "", identity.RevokeMFAChange, now)
+		if err != nil {
+			return err
+		}
+		return a.audit(ctx, tx, system, "user.mfa_reset", "user", string(u.ID), audit.ResultSuccess, reason,
+			map[string]string{"sessions_revoked": fmt.Sprint(revoked), "via": "cmd/bootstrap-admin"})
+	})
+	if err != nil {
+		return "", fmt.Errorf("recover admin mfa: %w", err)
+	}
+	return id, nil
 }
 
 func (a *Auth) replacePassword(ctx context.Context, tx pgx.Tx, id identity.UserID, hash, keepSession string, reason identity.RevokeReason, now time.Time) error {

@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
 	"webee_rentor/internal/audit"
+	"webee_rentor/internal/domainerr"
 	"webee_rentor/internal/identity"
 	"webee_rentor/internal/identity/identitypg"
 	"webee_rentor/internal/identity/totp"
@@ -273,6 +275,16 @@ func (a *Auth) enable(ctx context.Context, tx pgx.Tx, id identity.UserID, now ti
 	if err := identitypg.RecordMFAUse(ctx, tx, id, 0, true, now); err != nil {
 		return nil, err
 	}
+	codes, err := issueRecoveryCodes(ctx, tx, id, now)
+	if err != nil {
+		return nil, err
+	}
+	return codes, a.audit(ctx, tx, identity.UserActor(id), "user.mfa_enable", "user", string(id), audit.ResultSuccess, "", nil)
+}
+
+// issueRecoveryCodes replaces every recovery code of the user, used or not,
+// with a fresh set; only their hashes are stored.
+func issueRecoveryCodes(ctx context.Context, tx pgx.Tx, id identity.UserID, now time.Time) ([]string, error) {
 	codes := totp.NewRecoveryCodes()
 	hashes := make([][]byte, len(codes))
 	for i, c := range codes {
@@ -281,5 +293,78 @@ func (a *Auth) enable(ctx context.Context, tx pgx.Tx, id identity.UserID, now ti
 	if err := identitypg.ReplaceRecoveryCodes(ctx, tx, id, hashes, now); err != nil {
 		return nil, err
 	}
-	return codes, a.audit(ctx, tx, identity.UserActor(id), "user.mfa_enable", "user", string(id), audit.ResultSuccess, "", nil)
+	return codes, nil
+}
+
+// RegenerateRecoveryCodes replaces the user's recovery codes with a new set,
+// returned once (decision D59). It takes the current password and a code
+// from the authenticator app (a recovery code is refused: it must not mint
+// more), in a session that passed the second factor at login. A wrong
+// password or code is refused and audited; the caller rate-limits attempts.
+func (a *Auth) RegenerateRecoveryCodes(ctx context.Context, p identity.Principal, sess identity.Session, password, code string) ([]string, error) {
+	if p.UserID == "" {
+		return nil, identity.ErrNotPrincipal
+	}
+	if sess.MFAAt == nil || sess.UserID != p.UserID {
+		return nil, identity.ErrMFASessionRequired
+	}
+	creds, err := identitypg.CredentialsByID(ctx, a.svc.pool, p.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("regenerate recovery codes of %s: %w", p.UserID, err)
+	}
+	ok := false
+	if creds.PasswordHash != "" && utf8.RuneCountInString(password) <= identity.MaxPasswordLength {
+		if ok, _, err = a.hasher.Verify(ctx, password, creds.PasswordHash); err != nil {
+			return nil, fmt.Errorf("regenerate recovery codes of %s: %w", p.UserID, err)
+		}
+	}
+	if !ok {
+		return nil, a.denyRegeneration(ctx, p, "wrong password", domainerr.Invalid("password", "is incorrect"))
+	}
+	if _, isRecovery := totp.HashRecoveryCode(code); isRecovery {
+		return nil, a.denyRegeneration(ctx, p, "recovery code instead of an app code", identity.ErrInvalidMFACode)
+	}
+	var codes []string
+	var codeErr error
+	err = postgres.InTx(ctx, a.svc.pool, func(tx pgx.Tx) error {
+		codeErr = nil
+		mfa, err := identitypg.LoadMFA(ctx, tx, p.UserID, true)
+		if errors.Is(err, postgres.ErrNotFound) || (err == nil && !mfa.Enabled) {
+			return identity.ErrMFANotEnabled
+		}
+		if err != nil {
+			return err
+		}
+		now := a.svc.now().UTC()
+		if _, err := a.checkSecondFactor(ctx, tx, p.UserID, mfa, code, now); err != nil {
+			if !errors.Is(err, identity.ErrInvalidMFACode) {
+				return err
+			}
+			// Commit the refusal's audit; the codes stay as they are.
+			codeErr = err
+			return a.audit(ctx, tx, p.Actor(), "user.mfa_recovery_regenerate", "user", string(p.UserID), audit.ResultDenied, "wrong app code", nil)
+		}
+		if codes, err = issueRecoveryCodes(ctx, tx, p.UserID, now); err != nil {
+			return err
+		}
+		return a.audit(ctx, tx, p.Actor(), "user.mfa_recovery_regenerate", "user", string(p.UserID), audit.ResultSuccess, "", nil)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("regenerate recovery codes of %s: %w", p.UserID, err)
+	}
+	if codeErr != nil {
+		return nil, codeErr
+	}
+	return codes, nil
+}
+
+// denyRegeneration audits a refused regeneration and returns refusal.
+func (a *Auth) denyRegeneration(ctx context.Context, p identity.Principal, reason string, refusal error) error {
+	err := postgres.InTx(ctx, a.svc.pool, func(tx pgx.Tx) error {
+		return a.audit(ctx, tx, p.Actor(), "user.mfa_recovery_regenerate", "user", string(p.UserID), audit.ResultDenied, reason, nil)
+	})
+	if err != nil {
+		return fmt.Errorf("regenerate recovery codes of %s: %w", p.UserID, err)
+	}
+	return refusal
 }
