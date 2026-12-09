@@ -139,6 +139,23 @@ func (c *StoreCalendar) Day(d businesstime.Date) (bool, []Slot) {
 	return len(slots) > 0, slices.Clone(slots)
 }
 
+// SlotUnderWay reports whether a counter slot of an open day starts at
+// pickup and has not ended at now: staff at the counter may still book a
+// walk-in customer into it (T09, decision D54).
+func (c *StoreCalendar) SlotUnderWay(pickup, now time.Time) bool {
+	date := businesstime.DateOf(pickup, c.loc)
+	open, slots := c.Day(date)
+	if !open {
+		return false
+	}
+	for _, s := range slots {
+		if businesstime.At(date, s.Start, c.loc).Equal(pickup) {
+			return now.Before(businesstime.At(date, s.End, c.loc))
+		}
+	}
+	return false
+}
+
 // isClosed reports whether the store is closed on a local date.
 func (c *StoreCalendar) isClosed(d businesstime.Date) bool {
 	return c.closed[d] || c.recurring[d.MonthDay()]

@@ -1,0 +1,3 @@
+DROP INDEX IF EXISTS bookings_completed_by_customer;
+ALTER TABLE promotion_campaigns DROP CONSTRAINT promotion_campaigns_member_rule;
+ALTER TABLE promotion_campaigns DROP COLUMN min_completed_bookings;

@@ -52,6 +52,8 @@ var publicRoutes = []string{
 	"GET /api/v1/catalog/categories", "GET /api/v1/catalog/packages", "GET /api/v1/catalog/offerings", "GET /api/v1/catalog/offerings/{kind}/{slug}",
 	"GET /api/v1/store/info", "GET /api/v1/store/calendar", "GET /api/v1/store/fulfillment-options", "GET /api/v1/policies/public", "GET /api/v1/policies/terms", "GET /api/v1/media/{name}",
 	"POST /api/v1/availability", "POST /api/v1/quotes",
+	// Authenticated by the provider's signature over the raw body (D57).
+	"POST /api/v1/webhooks/payments/payos",
 }
 
 // registeredRoutes reads the route table from the source, so a new endpoint
@@ -103,6 +105,7 @@ func routes(s *shop, x sweepTarget) map[string]access {
 		"POST /api/v1/auth/mfa/setup":                                 {allow: everyPerson, denyOnly: true},
 		"POST /api/v1/auth/mfa/setup/confirm":                         {allow: everyPerson, denyOnly: true, body: `{}`},
 		"POST /api/v1/auth/mfa/disable":                               {allow: everyPerson, denyOnly: true, body: `{}`},
+		"POST /api/v1/auth/mfa/recovery-codes":                        {allow: everyPerson, denyOnly: true, body: `{}`},
 		"GET /api/v1/me/bookings":                                     {allow: everyPerson},
 		"GET /api/v1/me/profile":                                      {allow: everyPerson},
 		"GET /api/v1/me/data-export":                                  {allow: everyPerson},
@@ -159,8 +162,9 @@ func routes(s *shop, x sweepTarget) map[string]access {
 		"POST /api/v1/bookings/{id}/refunds/{refund}/payout":  {allow: office, path: id + "/refunds/no-such-refund/payout", body: counterPayout},
 		"POST /api/v1/bookings/{id}/settle":                   {allow: office, path: id + "/settle"},
 		"POST /api/v1/bookings/{id}/complete":                 {allow: front, path: id + "/complete"},
-		// Hosted checkout answers 409 to anyone signed in until a provider is
-		// connected; it reveals nothing and takes no money.
+		// This server has no gateway: starting a payment answers 409 to anyone
+		// signed in, and reading a session 404; neither reveals anything. The
+		// owner-only rule with a gateway is in gateway_test.go.
 		"POST /api/v1/bookings/{id}/payment-sessions": {allow: everyPerson, path: id + "/payment-sessions", body: `{"purpose":"RESERVATION","channel":"BANK_QR","idempotency_key":"s"}`},
 		"GET /api/v1/payment-sessions/{id}":           {allow: everyPerson, path: "/api/v1/payment-sessions/x"},
 
@@ -176,6 +180,11 @@ func routes(s *shop, x sweepTarget) map[string]access {
 		"POST /api/v1/delivery/tasks/{id}/final-fee":              {allow: front, path: task + "/final-fee", body: `{"amount":{"amount":30000,"currency":"VND"}}`},
 		"POST /api/v1/delivery/tasks/{id}/close":                  {allow: front, path: task + "/close", body: `{"follow_up":"AT_STORE","reason":"x"}`},
 		"POST /api/v1/delivery/tasks/{id}/collected":              {allow: front, path: task + "/collected"},
+		"GET /api/v1/ops/customers":                               {allow: front, path: "/api/v1/ops/customers?email=nobody@example.test"},
+		"POST /api/v1/ops/customers":                              {allow: front, denyOnly: true, body: `{"email":"x@example.test","full_name":"X","phone":"0901234567"}`},
+		"GET /api/v1/ops/counter-calendar":                        {allow: front, path: "/api/v1/ops/counter-calendar?from=2026-11-10&to=2026-11-10"},
+		"POST /api/v1/ops/quotes":                                 {allow: front, body: `{"customer_id":"nobody","lines":[]}`},
+		"POST /api/v1/ops/bookings":                               {allow: front, denyOnly: true, body: `{"customer_id":"nobody","lines":[]}`},
 		"GET /api/v1/ops/overview":                                {allow: office},
 		"GET /api/v1/ops/schedule":                                {allow: office, path: "/api/v1/ops/schedule?from=2026-11-01&to=2026-11-07"},
 		"GET /api/v1/ops/alerts":                                  {allow: []string{desk, stock, finance, admin}},

@@ -344,3 +344,15 @@ func NeedingAttention(ctx context.Context, q postgres.Querier, limit int) ([]Att
 	}
 	return out, total, nil
 }
+
+// AttentionCounts counts what NeedingAttention lists, for the metrics:
+// succeeded payments flagged for review and refunds that failed.
+func AttentionCounts(ctx context.Context, q postgres.Querier) (reviewPayments, failedRefunds int, err error) {
+	err = q.QueryRow(ctx, `
+		SELECT (SELECT count(*) FROM payments WHERE needs_review),
+		       (SELECT count(*) FROM refunds WHERE status = 'FAILED')`).Scan(&reviewPayments, &failedRefunds)
+	if err != nil {
+		return 0, 0, fmt.Errorf("transactions needing attention: %w", err)
+	}
+	return reviewPayments, failedRefunds, nil
+}

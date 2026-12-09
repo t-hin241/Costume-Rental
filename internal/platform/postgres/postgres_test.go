@@ -133,6 +133,100 @@ func TestRevenueLedgerMigrationGrantsFinance(t *testing.T) {
 	}
 }
 
+// Migration 000026 (T09, decision D54) grants booking.create_any to
+// rental_staff and admin only; rolling back restores the previous matrix.
+func TestCounterBookingMigrationGrantsStaff(t *testing.T) {
+	ctx := context.Background()
+	url := pgtest.NewDatabase(t)
+	if err := postgres.MigrateTo(url, 26); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := postgres.Open(ctx, postgres.Config{DSN: url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	grants := func() (version string, staff, admin, others bool) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT version,
+				document->'rental_staff' ? 'booking.create_any', document->'admin' ? 'booking.create_any',
+				document->'customer' ? 'booking.create_any' OR document->'finance' ? 'booking.create_any' OR document->'inventory_manager' ? 'booking.create_any'
+			FROM policy_documents WHERE kind = 'PERMISSION_MATRIX' AND active`).Scan(&version, &staff, &admin, &others); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if v, staff, admin, others := grants(); v != "reference-2026-12-09" || !staff || !admin || others {
+		t.Fatalf("matrix after 000026 = %s staff %v admin %v others %v", v, staff, admin, others)
+	}
+	if err := postgres.MigrateTo(url, 25); err != nil {
+		t.Fatal(err)
+	}
+	if v, staff, _, _ := grants(); v != "reference-2026-11-05.2" || staff {
+		t.Fatalf("matrix after rollback = %s staff %v", v, staff)
+	}
+}
+
+// Migration 000028 (T12, decision D58) removes the four permissions nothing
+// checks from the active matrix, keeping what an admin changed in it; rolling
+// back restores that matrix, and up again removes them again.
+func TestUnusedFinancePermissionsMigrationKeepsAdminChanges(t *testing.T) {
+	ctx := context.Background()
+	url := pgtest.NewDatabase(t)
+	if err := postgres.MigrateTo(url, 27); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := postgres.Open(ctx, postgres.Config{DSN: url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	// An admin's own matrix: finance also gets pricing.manual_adjust.
+	if _, err := pool.Exec(ctx, `INSERT INTO policy_documents (kind, version, document, created_at, created_by_kind, created_by_id)
+		SELECT kind, 'admin-custom', jsonb_set(document, '{finance}', (document->'finance') || '["pricing.manual_adjust"]'::jsonb),
+			now(), 'user', 'admin-1' FROM policy_documents WHERE kind = 'PERMISSION_MATRIX' AND active`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE policy_documents SET active = (version = 'admin-custom') WHERE kind = 'PERMISSION_MATRIX'`); err != nil {
+		t.Fatal(err)
+	}
+	state := func() (version string, unused, custom bool) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT version,
+				EXISTS (SELECT 1 FROM jsonb_each(document) AS r (role, perms), jsonb_array_elements_text(perms) AS e (p)
+				        WHERE p IN ('charge.create', 'charge.reverse', 'deduction.create', 'deduction.approve')),
+				document->'finance' ? 'pricing.manual_adjust'
+			FROM policy_documents WHERE kind = 'PERMISSION_MATRIX' AND active`).Scan(&version, &unused, &custom); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if v, unused, custom := state(); v != "admin-custom" || !unused || !custom {
+		t.Fatalf("before 000028 = %s unused %v custom %v", v, unused, custom)
+	}
+	for round := range 2 {
+		if err := postgres.MigrateTo(url, 28); err != nil {
+			t.Fatal(err)
+		}
+		if v, unused, custom := state(); v != "reference-2026-12-09.2" || unused || !custom {
+			t.Fatalf("round %d after 000028 = %s unused %v custom %v", round, v, unused, custom)
+		}
+		var doc identity.PermissionMatrix
+		if _, err := postgres.ActiveDocument(ctx, pool, postgres.DocPermissionMatrix, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if err := doc.Validate(); err != nil {
+			t.Fatalf("migrated matrix breaks a guardrail: %v", err)
+		}
+		if err := postgres.MigrateTo(url, 27); err != nil {
+			t.Fatal(err)
+		}
+		if v, unused, custom := state(); v != "admin-custom" || !unused || !custom {
+			t.Fatalf("round %d after rollback = %s unused %v custom %v", round, v, unused, custom)
+		}
+	}
+}
+
 func TestHistoryTablesAreAppendOnly(t *testing.T) {
 	ctx := context.Background()
 	p := pgtest.Pool(t)

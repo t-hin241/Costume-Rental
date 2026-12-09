@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"webee_rentor/internal/media"
 	"webee_rentor/internal/media/mediafs"
@@ -75,5 +76,30 @@ func TestAFolderThatCannotBeUsedIsReportedAtOnce(t *testing.T) {
 	}
 	if _, err := mediafs.New(filepath.Join(file, "media")); err == nil {
 		t.Fatal("a path under a file was accepted")
+	}
+}
+
+func TestListShowsTheFilesOfTheFolderOnly(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s := open(t, dir)
+	if err := s.Put(ctx, "a.png", []byte("a")); err != nil {
+		t.Fatal(err)
+	}
+	// A subfolder, such as the private one, is a store of its own.
+	sub := open(t, filepath.Join(dir, "private"))
+	if err := sub.Put(ctx, "b.png", []byte("b")); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(filepath.Join(dir, "a.png"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Name != "a.png" || !got[0].ModTime.Equal(old) {
+		t.Fatalf("list = %+v", got)
 	}
 }

@@ -40,6 +40,9 @@ type Option func(*Service)
 // images. Without it evidence uploads are refused.
 func WithEvidence(store media.Store) Option { return func(s *Service) { s.evidence = store } }
 
+// WithClock replaces time.Now, for tests.
+func WithClock(now func() time.Time) Option { return func(s *Service) { s.now = now } }
+
 // New builds the service. maxBytes limits one upload.
 func New(pool *pgxpool.Pool, store media.Store, maxBytes int64, opts ...Option) *Service {
 	s := &Service{pool: pool, store: store, maxBytes: maxBytes, now: time.Now, newID: ids.New}
@@ -95,6 +98,15 @@ func (s *Service) readImage(body io.Reader) ([]byte, media.Format, error) {
 	format, err := media.DetectImage(data)
 	if err != nil {
 		return nil, media.Format{}, err
+	}
+	// Nothing about where or when the picture was taken is kept (D55).
+	data, err = media.StripMetadata(data, format)
+	if err != nil {
+		return nil, media.Format{}, err
+	}
+	// What is stored must still be a picture of the same format.
+	if f, err := media.DetectImage(data); err != nil || f != format {
+		return nil, media.Format{}, media.ErrUnsupportedImage
 	}
 	return data, format, nil
 }

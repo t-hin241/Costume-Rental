@@ -1021,6 +1021,20 @@ export interface AuditEvent {
   changes: Record<string, string>;
 }
 
+/** D54: a customer account found or opened by staff at the counter; `phone` is masked in a lookup. */
+export interface CounterCustomer {
+  id: string;
+  email: string;
+  full_name: string;
+  phone: string;
+}
+
+/** D54: a booking staff place for a customer at the counter. */
+export interface CounterBookingInput extends BookingInput {
+  customer_id: string;
+  request_key?: string;
+}
+
 /** T11: one closure of the store; `date` is YYYY-MM-DD, or MM-DD for a yearly closure. */
 export interface StoreClosure {
   date: string;
@@ -1102,6 +1116,8 @@ export interface Campaign {
   combinable: boolean;
   used: number;
   usage_limit: number | null;
+  /** Member discounts only (D60): completed bookings a customer needs. */
+  min_completed_bookings: number | null;
 }
 
 // ---- CONTRACT: revenue and reconciliation (decision D41) ----

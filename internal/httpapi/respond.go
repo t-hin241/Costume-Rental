@@ -98,6 +98,7 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	if status >= 500 {
 		slog.ErrorContext(r.Context(), "request failed", "error", err)
 	}
+	noteErrorCode(r, detail.Code)
 	writeJSON(w, status, errorBody{Error: detail, RequestID: requestID(r.Context())})
 }
 

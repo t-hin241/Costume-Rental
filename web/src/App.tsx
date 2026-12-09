@@ -23,6 +23,7 @@ const Security = lazy(() => import('./features/account/Security'));
 const Support = lazy(() => import('./features/account/Support'));
 const OpsToday = lazy(() => import('./features/ops/Today'));
 const OpsBookings = lazy(() => import('./features/ops/Bookings'));
+const OpsCounter = lazy(() => import('./features/ops/Counter'));
 const OpsBooking = lazy(() => import('./features/ops/BookingDesk'));
 const OpsSchedule = lazy(() => import('./features/ops/Schedule'));
 const OpsAlerts = lazy(() => import('./features/ops/Alerts'));
@@ -106,6 +107,7 @@ export function App() {
                   <Route element={<RequireAuth><BackOfficeLayout /></RequireAuth>}>
                     <Route path="ops" element={<RequirePermission anyOf={['booking.read_all']}><OpsToday /></RequirePermission>} />
                     <Route path="ops/bookings" element={<RequirePermission anyOf={['booking.read_all']}><OpsBookings /></RequirePermission>} />
+                    <Route path="ops/counter" element={<RequirePermission anyOf={['booking.create_any']}><OpsCounter /></RequirePermission>} />
                     <Route path="ops/bookings/:id" element={<RequirePermission anyOf={['booking.read_all']}><OpsBooking /></RequirePermission>} />
                     <Route path="ops/schedule" element={<RequirePermission anyOf={['booking.read_all']}><OpsSchedule /></RequirePermission>} />
                     <Route path="ops/alerts" element={<RequirePermission anyOf={['booking.read_all', 'inventory.read']}><OpsAlerts /></RequirePermission>} />

@@ -502,3 +502,28 @@ func TestAuthorization(t *testing.T) {
 		t.Fatalf("staff without customer role creating own booking err = %v", err)
 	}
 }
+
+// D54: staff at the counter may book the slot under way and skip the
+// minimum lead time; a slot that has ended stays closed, and online
+// bookings keep the lead time.
+func TestCounterBookingTakesTheSlotUnderWay(t *testing.T) {
+	counter := func(at time.Time) placeOpt {
+		return func(r *rentals.PlaceRequest) { r.AtCounter, r.Now = true, at }
+	}
+	pickup := schedule(t, "2026-11-10", "morning", 3*day).PickupAt // 09:00, slot ends 11:00
+	if _, err := place(t, counter(pickup.Add(time.Hour))); err != nil {
+		t.Fatalf("an hour into the slot: %v", err)
+	}
+	if _, err := place(t, counter(pickup.Add(-30*time.Minute))); err != nil {
+		t.Fatalf("half an hour before the slot: %v", err)
+	}
+	if _, err := place(t, counter(pickup.Add(2*time.Hour))); !errors.Is(err, rentals.ErrPickupTooSoon) {
+		t.Fatalf("after the slot ended: err = %v", err)
+	}
+	if _, err := place(t, func(r *rentals.PlaceRequest) { r.Now = pickup.Add(time.Hour) }); !errors.Is(err, rentals.ErrPickupTooSoon) {
+		t.Fatalf("online, during the slot: err = %v", err)
+	}
+	if _, err := place(t, counter(pickup.Add(-91*day))); !errors.Is(err, rentals.ErrPickupTooFarAhead) {
+		t.Fatalf("beyond the horizon: err = %v", err)
+	}
+}

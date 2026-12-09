@@ -361,3 +361,62 @@ func TestTheRealServerKeepsItsPromises(t *testing.T) {
 	}
 	next.want(http.StatusCreated, "POST", "/bookings", order(later, "next-2"))
 }
+
+// The metrics are served on METRICS_ADDR only (decision D56): the public
+// address answers 404, and the figures carry route patterns and error codes,
+// never an email address or a booking ID.
+func TestMetricsAreOnlyOnTheInternalListener(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metricsAddr := l.Addr().String()
+	l.Close()
+	t.Setenv("METRICS_ADDR", metricsAddr)
+	base := startServer(t)
+	f := pgtest.New(t)
+	p := signUp(t, f, base, 1)
+	email := fmt.Sprintf("%s-%d@example.test", f.Prefix, 1)
+	p.want(http.StatusOK, "GET", "/auth/me", "")
+	anonymous := person{t: t, base: base, address: "198.51.100.9"}
+	anonymous.want(http.StatusUnauthorized, "GET", "/auth/me", "")
+
+	for _, path := range []string{"/metrics", "/api/v1/metrics"} {
+		res, err := http.Get(base + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusNotFound {
+			t.Errorf("public %s = %d, want 404", path, res.StatusCode)
+		}
+	}
+
+	res, err := http.Get("http://" + metricsAddr + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	body := string(data)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("internal metrics = %d: %s", res.StatusCode, body)
+	}
+	for _, want := range []string{
+		`http_requests_total{route="GET /api/v1/auth/me",status="2xx"} 1`,
+		`http_requests_total{route="GET /api/v1/auth/me",status="4xx"} 1`,
+		`http_requests_total{route="/",status="4xx"}`, // the public /metrics probes hit the catch-all
+		`api_errors_total{code="identity.unauthenticated"} 1`,
+		`metrics_collector_up{collector="db_pool"} 1`,
+		`metrics_collector_up{collector="payments"} 1`,
+		`metrics_collector_up{collector="email_outbox"} 1`,
+		"email_outbox_pending ", "payments_needing_review 0", "refunds_failed 0", "db_pool_max_conns ",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q in\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "@") || strings.Contains(body, email) || strings.Contains(body, f.Prefix) {
+		t.Errorf("metrics carry personal data:\n%s", body)
+	}
+}

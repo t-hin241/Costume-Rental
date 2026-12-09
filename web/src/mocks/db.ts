@@ -21,9 +21,9 @@ export const demoPassword = 'demo-webee-2026';
 
 const matrix = {
   customer: ['booking.create_own', 'booking.read_own', 'booking.cancel_own', 'booking.reschedule_own', 'booking.modify_own', 'payment.read_own', 'delivery.read_own', 'complaint.create_own'],
-  rental_staff: ['booking.read_all', 'support.handle', 'booking.confirm', 'booking.cancel_any', 'booking.reschedule_any', 'booking.modify_any', 'booking.complete', 'rental.prepare', 'rental.handover', 'rental.return_receive', 'rental.return_inspect', 'inventory.read', 'payment.record', 'charge.create', 'refund.create', 'deduction.create', 'fee.assess', 'delivery.read_all', 'delivery.manage'],
+  rental_staff: ['booking.create_any', 'booking.read_all', 'support.handle', 'booking.confirm', 'booking.cancel_any', 'booking.reschedule_any', 'booking.modify_any', 'booking.complete', 'rental.prepare', 'rental.handover', 'rental.return_receive', 'rental.return_inspect', 'inventory.read', 'payment.record', 'refund.create', 'fee.assess', 'delivery.read_all', 'delivery.manage'],
   inventory_manager: ['catalog.manage', 'inventory.read', 'inventory.manage', 'rental.return_inspect', 'fee.assess'],
-  finance: ['booking.read_all', 'support.handle', 'payment.read', 'payment.record', 'charge.reverse', 'refund.create', 'refund.approve', 'deduction.approve', 'fee.approve', 'fee.waive', 'revenue.read', 'revenue.record', 'payment.reconcile', 'audit.read'],
+  finance: ['booking.read_all', 'support.handle', 'payment.read', 'payment.record', 'refund.create', 'refund.approve', 'fee.approve', 'fee.waive', 'revenue.read', 'revenue.record', 'payment.reconcile', 'audit.read'],
   admin: [] as string[],
 } satisfies Record<Role, string[]>;
 matrix.admin = [...new Set([...Object.values(matrix).flat(), 'rental.confirm_lost', 'fee.approve_high', 'promotion.manage', 'pricing.manual_adjust', 'tax.manage', 'user.role_manage', 'user.lock', 'policy.manage', 'customer.profile_erase'])];
@@ -221,7 +221,7 @@ function seed(): MockDb {
     matrix: { version: 'reference-2026-10-30', matrix },
     store: {
       name: 'Webee Rental', address: 'Địa chỉ mô phỏng, TP.HCM', phone: '0900 000 000', email: 'hotro@webee.test', hours: 'Thứ Ba đến Chủ nhật, 09:00 đến 18:00',
-      online_payment_available: true, payment_methods: ['CASH', 'BANK_TRANSFER', 'GATEWAY'], payment_channels: ['ATM_CARD', 'INTL_CARD', 'E_WALLET', 'BANK_QR'],
+      online_payment_available: true, payment_methods: ['CASH', 'BANK_TRANSFER', 'GATEWAY'], payment_channels: ['BANK_QR'],
       payment_instructions: 'Vui lòng thanh toán tại cửa hàng hoặc chuyển khoản theo hướng dẫn của nhân viên trước khi hết thời gian giữ hàng.',
     },
     policy: {
@@ -238,8 +238,8 @@ function seed(): MockDb {
   };
 
   db.campaigns = [
-    { id: 'p1', code: 'WEBEE10', name: 'Giảm 10% cho khách mới', type: 'COUPON', status: 'ACTIVE', value_type: 'PERCENT', percent: 10, amount: null, valid_from: iso(now - 10 * 24 * hour), valid_until: iso(now + 50 * 24 * hour), combinable: false, used: 18, usage_limit: 200 },
-    { id: 'p2', code: '', name: 'Ưu đãi thành viên thân thiết', type: 'MEMBER_DISCOUNT', status: 'PAUSED', value_type: 'FIXED_AMOUNT', percent: null, amount: vnd(50000), valid_from: iso(now - 30 * 24 * hour), valid_until: iso(now + 30 * 24 * hour), combinable: true, used: 6, usage_limit: null },
+    { id: 'p1', code: 'WEBEE10', name: 'Giảm 10% cho khách mới', type: 'COUPON', status: 'ACTIVE', value_type: 'PERCENT', percent: 10, amount: null, valid_from: iso(now - 10 * 24 * hour), valid_until: iso(now + 50 * 24 * hour), combinable: false, used: 18, usage_limit: 200, min_completed_bookings: null },
+    { id: 'p2', code: '', name: 'Ưu đãi thành viên thân thiết', type: 'MEMBER_DISCOUNT', status: 'PAUSED', value_type: 'FIXED_AMOUNT', percent: null, amount: vnd(50000), valid_from: iso(now - 30 * 24 * hour), valid_until: iso(now + 30 * 24 * hour), combinable: true, used: 6, usage_limit: null, min_completed_bookings: 3 },
   ];
 
   const place = (over: Partial<MockBooking> & Pick<MockBooking, 'status' | 'customer_id'>, it: MockCatalogItem, sizeIdx: number, packageId: string, pickup: number): MockBooking => {

@@ -159,13 +159,16 @@ func scanComplaint(row pgx.Row) (*rentals.DeliveryComplaint, Version, error) {
 func ptr[T any](v T) *T { return &v }
 
 // EvidenceUploadedBy reports whether every named photo was uploaded by user
-// (table evidence_files, written by mediaapp). No names is true.
+// (table evidence_files, written by mediaapp). No names is true. The rows
+// stay locked until the transaction ends, so the orphan sweep (D55) cannot
+// delete a photo a complaint is being saved with.
 func EvidenceUploadedBy(ctx context.Context, q postgres.Querier, names []string, user identity.UserID) (bool, error) {
 	if len(names) == 0 {
 		return true, nil
 	}
 	var n int
-	if err := q.QueryRow(ctx, `SELECT count(DISTINCT name) FROM evidence_files WHERE name = ANY($1) AND uploaded_by = $2`,
+	if err := q.QueryRow(ctx, `SELECT count(*) FROM (
+		SELECT name FROM evidence_files WHERE name = ANY($1) AND uploaded_by = $2 FOR SHARE) f`,
 		names, user).Scan(&n); err != nil {
 		return false, fmt.Errorf("check evidence: %w", err)
 	}

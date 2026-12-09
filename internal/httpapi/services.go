@@ -44,6 +44,9 @@ type Services struct {
 	Retention  *retentionapp.Service
 	Tax        *taxapp.Service
 	Store      StoreInfo
+	// Webhooks verifies payment provider notifications; nil while no
+	// gateway is configured (decision D57).
+	Webhooks WebhookVerifier
 }
 
 const (
@@ -105,6 +108,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/bookings/{id}/payments", s.authed(s.recordPayment))
 	mux.HandleFunc("POST /api/v1/bookings/{id}/payment-sessions", s.authed(s.startPaymentSession))
 	mux.HandleFunc("GET /api/v1/payment-sessions/{id}", s.authed(s.paymentSession))
+	mux.HandleFunc("POST /api/v1/webhooks/payments/payos", s.paymentWebhook)
 	mux.HandleFunc("POST /api/v1/bookings/{id}/refunds/{refund}/approve", s.authed(s.approveRefund))
 	mux.HandleFunc("POST /api/v1/bookings/{id}/refunds/{refund}/reject", s.authed(s.rejectRefund))
 	mux.HandleFunc("POST /api/v1/bookings/{id}/refunds/{refund}/payout", s.authed(s.payoutRefund))
@@ -123,6 +127,11 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/delivery/tasks/{id}/final-fee", s.authed(s.recordFinalFee))
 	mux.HandleFunc("POST /api/v1/delivery/tasks/{id}/close", s.authed(s.closeShipment))
 	mux.HandleFunc("POST /api/v1/delivery/tasks/{id}/collected", s.authed(s.collectAtStore))
+	mux.HandleFunc("GET /api/v1/ops/customers", s.authed(s.findCustomers))
+	mux.HandleFunc("POST /api/v1/ops/customers", s.authed(s.createCounterCustomer))
+	mux.HandleFunc("GET /api/v1/ops/counter-calendar", s.authed(s.counterCalendar))
+	mux.HandleFunc("POST /api/v1/ops/quotes", s.authed(s.counterQuote))
+	mux.HandleFunc("POST /api/v1/ops/bookings", s.authed(s.placeCounterBooking))
 	mux.HandleFunc("GET /api/v1/ops/overview", s.authed(s.opsOverview))
 	mux.HandleFunc("GET /api/v1/ops/schedule", s.authed(s.opsSchedule))
 	mux.HandleFunc("GET /api/v1/ops/alerts", s.authed(s.opsAlerts))

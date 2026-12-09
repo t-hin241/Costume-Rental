@@ -26,10 +26,11 @@ type sentMail struct{ email, token string }
 
 // outbox records what would have been emailed.
 type outbox struct {
-	mu       sync.Mutex
-	verifies []sentMail
-	resets   []sentMail
-	exists   []string
+	mu          sync.Mutex
+	verifies    []sentMail
+	resets      []sentMail
+	exists      []string
+	activations []sentMail
 }
 
 func (o *outbox) VerifyEmail(_ context.Context, _ postgres.Querier, email, token string, _ time.Time) error {
@@ -43,6 +44,13 @@ func (o *outbox) PasswordReset(_ context.Context, _ postgres.Querier, email, tok
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.resets = append(o.resets, sentMail{email, token})
+	return nil
+}
+
+func (o *outbox) ActivateAccount(_ context.Context, _ postgres.Querier, email, token string, _ time.Time) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.activations = append(o.activations, sentMail{email, token})
 	return nil
 }
 

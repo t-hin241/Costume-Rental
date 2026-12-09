@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -140,4 +141,33 @@ func join(perms []identity.Permission) string {
 		s[i] = string(p)
 	}
 	return strings.Join(s, ",")
+}
+
+// PurgeSpent deletes one bounded batch (limit rows per table) of used or
+// expired tokens and login challenges, and of sessions that ended more than
+// identity.SessionRetention ago except each user's latest (decision D55). A
+// batch that deletes anything is audited with its counts in the same
+// transaction. Safe to repeat; the caller loops while a table fills a batch.
+func (s *Service) PurgeSpent(ctx context.Context, limit int) (identitypg.Purged, error) {
+	var p identitypg.Purged
+	err := postgres.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+		now := s.now().UTC()
+		var err error
+		p, err = identitypg.PurgeSpent(ctx, tx, now, identity.SessionPurgeBefore(now), limit)
+		if err != nil || p.Total() == 0 {
+			return err
+		}
+		return auditpg.Append(ctx, tx, audit.Event{
+			ID: s.newID(), OccurredAt: now, Actor: identity.SystemActor("identity-cleanup"), Action: "identity.auth_records_purged",
+			ResourceType: "auth_records", ResourceID: "spent", Result: audit.ResultSuccess, Reason: "decision D55",
+			References: map[string]string{
+				"reset_links": strconv.Itoa(p.ResetTokens), "verification_links": strconv.Itoa(p.VerifyTokens),
+				"login_challenges": strconv.Itoa(p.Challenges), "sessions": strconv.Itoa(p.Sessions),
+			},
+		})
+	})
+	if err != nil {
+		return identitypg.Purged{}, fmt.Errorf("purge spent sign-in records: %w", err)
+	}
+	return p, nil
 }

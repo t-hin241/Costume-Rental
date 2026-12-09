@@ -30,6 +30,7 @@ import (
 	"webee_rentor/internal/media/mediaapp"
 	"webee_rentor/internal/media/mediafs"
 	"webee_rentor/internal/notifications"
+	"webee_rentor/internal/payments/payos"
 	"webee_rentor/internal/platform/postgres"
 	"webee_rentor/internal/platform/postgres/pgtest"
 	"webee_rentor/internal/platform/ratelimit"
@@ -49,8 +50,9 @@ const password = "correct horse battery"
 
 // outbox keeps the latest verification token per email.
 type outbox struct {
-	mu     sync.Mutex
-	verify map[string]string
+	mu       sync.Mutex
+	verify   map[string]string
+	activate map[string]string
 }
 
 func (o *outbox) VerifyEmail(_ context.Context, _ postgres.Querier, email, token string, _ time.Time) error {
@@ -63,6 +65,12 @@ func (o *outbox) PasswordReset(context.Context, postgres.Querier, string, string
 	return nil
 }
 func (o *outbox) AccountExists(context.Context, postgres.Querier, string) error { return nil }
+func (o *outbox) ActivateAccount(_ context.Context, _ postgres.Querier, email, token string, _ time.Time) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.activate[email] = token
+	return nil
+}
 
 // testImageLimit is the largest upload the test server accepts.
 const testImageLimit = 64 << 10
@@ -83,6 +91,8 @@ type options struct {
 	limits  httpapi.RateLimits
 	origins []string
 	proxies []netip.Prefix
+	// payos, when set, is the payOS client of online payment (D57).
+	payos *payos.Client
 }
 
 func newAPI(t *testing.T, o options) *api {
@@ -100,7 +110,7 @@ func newAPI(t *testing.T, o options) *api {
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
 	box, _ := secretbox.New(key)
-	mail := &outbox{verify: map[string]string{}}
+	mail := &outbox{verify: map[string]string{}, activate: map[string]string{}}
 	auth, err := identityapp.NewAuth(svc, identityapp.DefaultAuthConfig(), hasher, mail, box)
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +142,15 @@ func newAPI(t *testing.T, o options) *api {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bookings := rentalsapp.New(f.Pool, loc, rentalsapp.WithClock(shop.Now), rentalsapp.WithNotifier(bookingMail))
+	rentalOpts := []rentalsapp.Option{rentalsapp.WithClock(shop.Now), rentalsapp.WithNotifier(bookingMail)}
+	var webhooks httpapi.WebhookVerifier
+	if o.payos != nil {
+		rentalOpts = append(rentalOpts, rentalsapp.WithGateway(rentalsapp.GatewayConfig{
+			Gateway: o.payos, ReturnURL: "https://shop.example.test/payment/return", SessionTTL: 15 * time.Minute, Channels: []string{"BANK_QR"},
+		}))
+		webhooks = o.payos
+	}
+	bookings := rentalsapp.New(f.Pool, loc, rentalOpts...)
 	mediaDir := t.TempDir()
 	images, err := mediafs.New(mediaDir)
 	if err != nil {
@@ -153,6 +171,7 @@ func newAPI(t *testing.T, o options) *api {
 			Retention: retentionapp.New(f.Pool, retentionapp.WithClock(shop.Now)),
 			Tax:       taxapp.New(f.Pool, loc, taxapp.WithClock(shop.Now)),
 			Store:     httpapi.StoreInfo{Name: "Cửa hàng thử", Address: "1 Đường Thử", Phone: "0900000000", Email: "shop@example.test", Hours: "9:00 - 18:00"},
+			Webhooks:  webhooks,
 		},
 	}, svc, auth, func(ctx context.Context) error { return f.Pool.Ping(ctx) })
 	if err != nil {

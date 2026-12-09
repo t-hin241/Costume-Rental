@@ -4,7 +4,7 @@ import type {
   BookingInput, BookingStatus, BookingSummary, Bucket, Campaign, CancellationPreview, Category, Condition, Dashboard, DeliveryFault, DeliveryStatus,
   DeliveryTask, FeeAssessment, FeeKind, FollowUp, LegMode,
   FreightRow, FulfillmentOptions, LoginResult, MFAEnrollment, Modification, ModificationInput, Money, OfferingDetail, OfferingKind, OfferingPage, OpsAlerts, OpsOverview, Page,
-  PaymentChannel, PaymentMethod, PaymentPurpose, PaymentSession, PermissionMatrix, PolicyDocument, Profile, ProfileReview, PublicPolicy, Quote, RentalPackage, RentalTerms, Role, ScheduleEvent, Session, StoreCalendar, StoreCalendarAdmin, ClosedDayBooking, StoreClosure,
+  PaymentChannel, PaymentMethod, PaymentPurpose, PaymentSession, PermissionMatrix, PolicyDocument, Profile, ProfileReview, PublicPolicy, Quote, RentalPackage, RentalTerms, Role, ScheduleEvent, Session, StoreCalendar, StoreCalendarAdmin, ClosedDayBooking, StoreClosure, CounterBookingInput, CounterCustomer,
   StoreInfo, SupportRequest, SupportTopic, User,
   CashFlow, ManualRevenueInput, Reconciliation, ReconciliationReport, ReportGroup, RevenueEntry, RevenueQuery, RevenueReportRow, RevenueYear,
   TaxProfile, TaxProfileInput, Transaction, TxnKind,
@@ -28,6 +28,8 @@ export const authApi = {
   mfaSetup: () => api<MFAEnrollment>('/auth/mfa/setup', { method: 'POST' }),
   mfaConfirm: (code: string) => api<{ recovery_codes: string[] }>('/auth/mfa/setup/confirm', { method: 'POST', body: { code } }),
   mfaDisable: (code: string) => api<void>('/auth/mfa/disable', { method: 'POST', body: { code } }),
+  mfaRecoveryCodes: (password: string, code: string) =>
+    api<{ recovery_codes: string[] }>('/auth/mfa/recovery-codes', { method: 'POST', body: { password, code } }),
 };
 
 export const accessApi = {
@@ -238,6 +240,12 @@ export const opsApi = {
   overview: () => api<OpsOverview>('/ops/overview'),
   schedule: (from: string, to: string) => api<ScheduleEvent[]>('/ops/schedule', { query: { from, to } }),
   alerts: () => api<OpsAlerts>('/ops/alerts'),
+  /** D54: booking at the counter for a walk-in customer (booking.create_any). */
+  findCustomers: (query: { email?: string; phone?: string }) => api<{ items: CounterCustomer[] }>('/ops/customers', { query }),
+  createCustomer: (body: { email: string; full_name: string; phone: string }) => api<CounterCustomer>('/ops/customers', { method: 'POST', body }),
+  counterCalendar: (from: string, to: string) => api<StoreCalendar>('/ops/counter-calendar', { query: { from, to, outbound: 'STORE' } }),
+  counterQuote: (body: CounterBookingInput) => api<Quote>('/ops/quotes', { method: 'POST', body }),
+  placeCounterBooking: (body: CounterBookingInput) => api<BookingDetail>('/ops/bookings', { method: 'POST', body }),
 };
 
 export interface AssetQuery {

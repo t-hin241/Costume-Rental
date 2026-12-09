@@ -103,9 +103,10 @@ function offerings(): CardRow[] {
 
 const weekdayClosed = 1; // Monday in this demo
 
-function calendarDay(date: string): CalendarDay {
+/** counter: staff at the counter (D54) skip the lead time and keep today's slot until it ends. */
+function calendarDay(date: string, counter = false): CalendarDay {
   const today = businessToday();
-  const min = addBusinessDays(today, Math.ceil(db.policy.booking.min_lead_hours / 24));
+  const min = counter ? today : addBusinessDays(today, Math.ceil(db.policy.booking.min_lead_hours / 24));
   const max = addBusinessDays(today, Math.floor(db.policy.booking.max_advance_hours / 24));
   const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
   if (date < min) return { date, open: false, reason: 'Cần đặt trước thời gian tối thiểu', slots: [] };
@@ -113,7 +114,10 @@ function calendarDay(date: string): CalendarDay {
   const closure = db.storeClosures?.find((c) => c.date === date) ?? db.recurringClosures?.find((c) => c.date === date.slice(5));
   if (closure) return { date, open: false, reason: closure.reason, slots: [] };
   if (weekday === weekdayClosed) return { date, open: false, reason: 'Cửa hàng nghỉ', slots: [] };
-  return { date, open: true, reason: null, slots: [{ id: 'morning', label: '09:00 đến 12:00' }, { id: 'afternoon', label: '14:00 đến 18:00' }] };
+  const slots = [{ id: 'morning', label: '09:00 đến 12:00', end: '12:00' }, { id: 'afternoon', label: '14:00 đến 18:00', end: '18:00' }]
+    .filter((s) => date > today || Date.now() < new Date(`${date}T${s.end}:00+07:00`).getTime())
+    .map(({ id, label }) => ({ id, label }));
+  return slots.length ? { date, open: true, reason: null, slots } : { date, open: false, reason: 'Ngoài thời gian được đặt', slots: [] };
 }
 
 /** T11: open bookings meeting the customer on a closed day, as the backend lists them. */
@@ -132,10 +136,10 @@ function closedDayBookings(): ClosedDayBooking[] {
     .filter((b) => b.on_pickup || b.on_due);
 }
 
-function schedule(input: BookingInput) {
+function schedule(input: BookingInput, counter = false) {
   const pkg = db.packages.find((p) => p.id === input.package_id);
   if (!pkg) throw new Refused(400, 'catalog.package_unavailable');
-  const day = calendarDay(input.pickup_date);
+  const day = calendarDay(input.pickup_date, counter);
   if (!day.open) throw new Refused(400, 'rentals.store_closed');
   const start = input.slot_id === 'morning' ? '09:00' : '14:00';
   const pickup = new Date(`${input.pickup_date}T${start}:00+07:00`).getTime();
@@ -201,8 +205,8 @@ function freeAssets(variant: string, pickup: number, due: number, exceptBooking?
   return db.assets.filter((a) => a.variant_id === variant && !busy.has(a.id) && a.status === 'READY');
 }
 
-function checkAvailability(input: BookingInput): Availability {
-  const { pickup, due } = schedule(input);
+function checkAvailability(input: BookingInput, counter = false): Availability {
+  const { pickup, due } = schedule(input, counter);
   const lines = priceLines(input);
   const wanted = new Map<string, number>();
   lines.forEach((l) => l.variants.forEach((v) => wanted.set(v, (wanted.get(v) ?? 0) + 1)));
@@ -239,8 +243,8 @@ function deliveryFee(mode: string) {
   return mode === 'COURIER' ? 30000 : 0;
 }
 
-function buildQuote(input: BookingInput): Quote {
-  const { pickup, due } = schedule(input);
+function buildQuote(input: BookingInput, counter = false): Quote {
+  const { pickup, due } = schedule(input, counter);
   const lines = priceLines(input);
   const gross = lines.reduce((n, l) => n + l.rent, 0);
   let discount = 0;
@@ -263,15 +267,15 @@ function buildQuote(input: BookingInput): Quote {
   };
 }
 
-function placeBooking(input: BookingInput, customerId: string): MockBooking {
+function placeBooking(input: BookingInput, customerId: string, counter = false, actor = 'Khách hàng'): MockBooking {
   const unpaid = db.bookings.filter((b) => b.customer_id === customerId && b.status === 'PENDING_CONFIRMATION'
     && b.hold_expires_at !== null && Date.now() < new Date(b.hold_expires_at).getTime() && financeOf(b).paid_total.amount === 0);
   if (unpaid.length >= db.policy.booking.max_unpaid_holds) throw new Refused(409, 'rentals.too_many_unpaid_holds');
-  const availability = checkAvailability(input);
+  const availability = checkAvailability(input, counter);
   if (!availability.available) throw new Refused(409, 'inventory.insufficient');
-  const { pkg, pickup, due } = schedule(input);
+  const { pkg, pickup, due } = schedule(input, counter);
   const priced = priceLines(input);
-  const quote = buildQuote(input);
+  const quote = buildQuote(input, counter);
   const code = nextCode('BK');
   const items: BookingItem[] = [];
   const taken = new Set<string>();
@@ -289,7 +293,7 @@ function placeBooking(input: BookingInput, customerId: string): MockBooking {
     id: `b-${code}`, code, customer_id: customerId, status: 'PENDING_CONFIRMATION', pickup_at: new Date(pickup).toISOString(), earliest_pickup_at: new Date(pickup).toISOString(), due_at: new Date(due).toISOString(), outbound: input.outbound, return: input.return,
     package_label: pkg.label, hold_expires_at: new Date(Date.now() + db.policy.booking.hold_minutes * 60_000).toISOString(), created_at: now, handed_over_at: null, returned_at: null,
     lines: priced.map((l, i) => ({ id: `L${i + 1}`, ...lineOffering(input.lines[i] as BookingLineInput), kind: l.kind, name: l.name, image: l.image, selection: l.selection, quantity: l.quantity, list_rent: vnd(l.rent), discount: vnd(0), rent: vnd(l.rent), security: vnd(l.security) })),
-    items, transitions: [{ action: 'booking.create', to: 'PENDING_CONFIRMATION', at: now, actor: 'Khách hàng', note: '' }],
+    items, transitions: [{ action: 'booking.create', to: 'PENDING_CONFIRMATION', at: now, actor, note: '' }],
     charges: [
       { id: `${code}-rent`, kind: 'RENT', amount: quote.rent_total.amount, reversed: false, reason: '' },
       { id: `${code}-sec`, kind: 'SECURITY_DEPOSIT', amount: quote.security_total.amount, reversed: false, reason: '' },
@@ -671,6 +675,56 @@ export const handlers: HttpHandler[] = [
     const b = placeBooking(input, ctx.user.id);
     if (db.terms) Object.assign(b, { terms_version: db.terms.version, terms_accepted_at: new Date().toISOString() });
     return json(detailOf(b, ctx.can, true), 201);
+  }),
+  // Booking at the counter (D54).
+  get('/ops/customers', ({ request }) => {
+    requirePerm('booking.create_any');
+    const url = new URL(request.url);
+    const email = (url.searchParams.get('email') ?? '').trim().toLowerCase();
+    const digits = (url.searchParams.get('phone') ?? '').replace(/\D/g, '').slice(-9);
+    if (!email && !digits) throw new Refused(400, 'validation_failed');
+    const items = db.users
+      .filter((u) => u.status === 'ACTIVE' && u.roles.includes('customer'))
+      .filter((u) => (email && u.email.toLowerCase() === email) || (digits.length === 9 && u.phone.replace(/\D/g, '').slice(-9) === digits))
+      .map((u) => ({ id: u.id, email: u.email, full_name: u.full_name, phone: `***${u.phone.replace(/\D/g, '').slice(-3)}` }));
+    return json({ items });
+  }),
+  post('/ops/customers', async ({ request }) => {
+    const { user } = requirePerm('booking.create_any');
+    const body = await request.json() as { email: string; full_name: string; phone: string };
+    const email = body.email.trim().toLowerCase();
+    if (!email.includes('@') || !body.full_name.trim() || body.phone.replace(/\D/g, '').length < 8) throw new Refused(400, 'validation_failed');
+    if (db.users.some((u) => u.email.toLowerCase() === email)) throw new Refused(409, 'identity.customer_exists');
+    const created = { id: `u-${Date.now()}`, email, full_name: body.full_name.trim(), phone: body.phone.trim(), roles: ['customer' as const], status: 'ACTIVE' as const,
+      password: '', created_at: new Date().toISOString(), mfa_enabled: false, last_seen_at: null };
+    db.users.push(created as (typeof db.users)[number]);
+    audit(user.full_name, 'user.created_at_counter', 'user', created.id);
+    return json({ id: created.id, email, full_name: created.full_name, phone: created.phone }, 201);
+  }),
+  get('/ops/counter-calendar', ({ request }) => {
+    requirePerm('booking.create_any');
+    const url = new URL(request.url);
+    const from = url.searchParams.get('from') ?? businessToday();
+    const to = url.searchParams.get('to') ?? from;
+    const days: CalendarDay[] = [];
+    for (let d = from; d <= to; d = addBusinessDays(d, 1)) days.push(calendarDay(d, true));
+    const today = businessToday();
+    return json({ timezone: 'Asia/Ho_Chi_Minh', min_date: today, max_date: addBusinessDays(today, 90), days });
+  }),
+  post('/ops/quotes', async ({ request }) => {
+    requirePerm('booking.create_any');
+    return json(buildQuote(await request.json() as BookingInput, true));
+  }),
+  post('/ops/bookings', async ({ request }) => {
+    const ctx = requirePerm('booking.create_any');
+    const input = await request.json() as BookingInput & { customer_id: string };
+    const customer = db.users.find((u) => u.id === input.customer_id && u.status === 'ACTIVE' && u.roles.includes('customer'));
+    if (!customer) throw new Refused(400, 'rentals.not_a_customer');
+    if (db.terms && input.accepted_terms !== db.terms.version) throw new Refused(400, 'rentals.terms_not_accepted');
+    const b = placeBooking(input, customer.id, true, ctx.user.full_name);
+    if (db.terms) Object.assign(b, { terms_version: db.terms.version, terms_accepted_at: new Date().toISOString() });
+    audit(ctx.user.full_name, 'booking.created_on_behalf', 'booking', b.id);
+    return json(detailOf(b, ctx.can, false), 201);
   }),
   get('/me/bookings', ({ request }) => {
     const ctx = requireUser();

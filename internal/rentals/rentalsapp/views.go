@@ -117,6 +117,8 @@ type Detail struct {
 	ContactNotes []ContactNoteView
 	// Complaints are the booking's delivery complaints, oldest first.
 	Complaints []ComplaintView
+	// PaymentOptions are what the customer may pay online now (D57).
+	PaymentOptions []payments.OnlineOption
 }
 
 func (s *Service) contacts(ctx context.Context, q postgres.Querier, bs []*rentals.Booking) (map[identity.UserID]identity.Contact, error) {
@@ -322,6 +324,7 @@ func (s *Service) View(ctx context.Context, p identity.Principal, id rentals.Boo
 	}
 	d.RefundActions = refundActions(l, p)
 	d.Actions = b.Actions(p, factsOf(l, fees), s.now().UTC())
+	d.PaymentOptions = s.onlineOptions(p, b, l)
 	if d.Modification, err = s.openModification(ctx, s.pool, p, scope, b); err != nil {
 		return Detail{}, err
 	}

@@ -42,7 +42,10 @@ const (
 	PermInventoryRead   Permission = "inventory.read"
 	PermInventoryManage Permission = "inventory.manage"
 
-	PermBookingCreateOwn     Permission = "booking.create_own"
+	PermBookingCreateOwn Permission = "booking.create_own"
+	// PermBookingCreateAny places a booking for another customer, at the
+	// counter (T09, decision D54). Customers never hold it.
+	PermBookingCreateAny     Permission = "booking.create_any"
 	PermBookingReadOwn       Permission = "booking.read_own"
 	PermBookingReadAll       Permission = "booking.read_all"
 	PermBookingCancelOwn     Permission = "booking.cancel_own"
@@ -75,15 +78,14 @@ const (
 	PermFeeApproveHigh Permission = "fee.approve_high" // approve fees above the manager threshold
 	PermFeeWaive       Permission = "fee.waive"        // waive or reduce an approved fee
 
-	PermPaymentReadOwn   Permission = "payment.read_own"
-	PermPaymentRead      Permission = "payment.read"
-	PermPaymentRecord    Permission = "payment.record" // cash/bank transfer at the counter
-	PermChargeCreate     Permission = "charge.create"  // assess late/damage/loss fees
-	PermChargeReverse    Permission = "charge.reverse"
-	PermRefundCreate     Permission = "refund.create"
-	PermRefundApprove    Permission = "refund.approve"
-	PermDeductionCreate  Permission = "deduction.create"
-	PermDeductionApprove Permission = "deduction.approve"
+	PermPaymentReadOwn Permission = "payment.read_own"
+	PermPaymentRead    Permission = "payment.read"
+	PermPaymentRecord  Permission = "payment.record" // cash/bank transfer at the counter
+	PermRefundCreate   Permission = "refund.create"
+	PermRefundApprove  Permission = "refund.approve"
+	// Fees go through fee.*; deductions from the security deposit only come
+	// from approved fees, so charge.create, charge.reverse, deduction.create
+	// and deduction.approve were removed (decision D58, migration 000028).
 
 	// Pricing, promotions and tax.
 	PermPromotionManage     Permission = "promotion.manage"      // create/change discount campaigns and coupons
@@ -117,7 +119,7 @@ type PermissionMatrix map[Role][]Permission
 // only grant these.
 var allPermissions = []Permission{
 	PermCatalogManage, PermInventoryRead, PermInventoryManage,
-	PermBookingCreateOwn, PermBookingReadOwn, PermBookingReadAll,
+	PermBookingCreateOwn, PermBookingCreateAny, PermBookingReadOwn, PermBookingReadAll,
 	PermBookingCancelOwn, PermBookingCancelAny,
 	PermBookingRescheduleOwn, PermBookingRescheduleAny,
 	PermBookingModifyOwn, PermBookingModifyAny,
@@ -125,8 +127,7 @@ var allPermissions = []Permission{
 	PermRentalPrepare, PermRentalHandover, PermRentalReturnReceive, PermRentalReturnInspect,
 	PermRentalConfirmLost, PermDeliveryReadOwn, PermDeliveryReadAll, PermDeliveryManage, PermComplaintCreateOwn, PermFeeAssess, PermFeeApprove, PermFeeApproveHigh, PermFeeWaive,
 	PermPaymentReadOwn, PermPaymentRead, PermPaymentRecord,
-	PermChargeCreate, PermChargeReverse,
-	PermRefundCreate, PermRefundApprove, PermDeductionCreate, PermDeductionApprove,
+	PermRefundCreate, PermRefundApprove,
 	PermPromotionManage, PermPricingManualAdjust, PermTaxManage, PermRevenueRead,
 	PermRevenueRecord, PermPaymentReconcile,
 	PermSupportHandle, PermCustomerProfileErase,
@@ -136,7 +137,7 @@ var allPermissions = []Permission{
 // ReferencePermissionMatrix is the owner-approved default matrix (decision
 // D22, based on docs/about_costume_rental.md §10). Production reads the
 // active, versioned matrix from configuration; migrations 000009, 000016,
-// 000018 and 000019 seed it with exactly this content.
+// 000018, 000019, 000026 and 000028 seed it with exactly this content.
 func ReferencePermissionMatrix() PermissionMatrix {
 	return PermissionMatrix{
 		RoleCustomer: {
@@ -144,11 +145,11 @@ func ReferencePermissionMatrix() PermissionMatrix {
 			PermBookingRescheduleOwn, PermBookingModifyOwn, PermPaymentReadOwn, PermDeliveryReadOwn, PermComplaintCreateOwn,
 		},
 		RoleRentalStaff: {
-			PermBookingReadAll, PermBookingConfirm, PermBookingCancelAny,
+			PermBookingCreateAny, PermBookingReadAll, PermBookingConfirm, PermBookingCancelAny,
 			PermBookingRescheduleAny, PermBookingModifyAny, PermBookingComplete,
 			PermRentalPrepare, PermRentalHandover, PermRentalReturnReceive, PermRentalReturnInspect,
-			PermInventoryRead, PermPaymentRecord, PermChargeCreate,
-			PermRefundCreate, PermDeductionCreate, PermFeeAssess, PermDeliveryReadAll, PermDeliveryManage,
+			PermInventoryRead, PermPaymentRecord,
+			PermRefundCreate, PermFeeAssess, PermDeliveryReadAll, PermDeliveryManage,
 			PermSupportHandle,
 		},
 		RoleInventoryManager: {
@@ -156,8 +157,8 @@ func ReferencePermissionMatrix() PermissionMatrix {
 			PermFeeAssess,
 		},
 		RoleFinance: {
-			PermBookingReadAll, PermPaymentRead, PermPaymentRecord, PermChargeReverse,
-			PermRefundCreate, PermRefundApprove, PermDeductionApprove,
+			PermBookingReadAll, PermPaymentRead, PermPaymentRecord,
+			PermRefundCreate, PermRefundApprove,
 			PermFeeApprove, PermFeeWaive, PermRevenueRead, PermRevenueRecord, PermPaymentReconcile,
 			PermAuditRead, PermSupportHandle,
 		},

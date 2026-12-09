@@ -4,15 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
+	"webee_rentor/internal/audit"
+	"webee_rentor/internal/audit/auditpg"
 	"webee_rentor/internal/businesstime"
 	"webee_rentor/internal/catalog"
 	"webee_rentor/internal/catalog/catalogpg"
 	"webee_rentor/internal/delivery"
 	"webee_rentor/internal/domainerr"
 	"webee_rentor/internal/identity"
+	"webee_rentor/internal/identity/identitypg"
 	"webee_rentor/internal/inventory"
 	"webee_rentor/internal/inventory/inventorypg"
 	"webee_rentor/internal/platform/ids"
@@ -100,16 +104,60 @@ func (s *Service) PlaceBooking(ctx context.Context, p identity.Principal, in Pla
 	if err := rentals.AuthorizeCreate(p); err != nil {
 		return nil, err
 	}
+	return s.place(ctx, p, p.UserID, in, false)
+}
+
+// PlaceBookingFor places a booking for a customer at the counter (T09,
+// decision D54). Staff with booking.create_any act; the booking belongs to
+// the chosen customer, an active customer account, whose unpaid-hold limit
+// (D35) and coupon uses count. Every placement rule applies, except that the
+// minimum lead time is waived and the counter slot under way may be booked.
+// An audit event records who placed it for whom; the shop gets no email
+// about a booking its own staff made.
+func (s *Service) PlaceBookingFor(ctx context.Context, p identity.Principal, customer identity.UserID, in PlaceInput) (*rentals.Booking, error) {
+	if err := p.Require(identity.PermBookingCreateAny); err != nil {
+		return nil, err
+	}
+	return s.place(ctx, p, customer, in, true)
+}
+
+// ErrNotACustomer refuses a booking for an account that is not an active
+// customer.
+var ErrNotACustomer = domainerr.New(domainerr.KindInvalid, "rentals.not_a_customer", "bookings are placed for active customer accounts only")
+
+// activeCustomer checks that id is an active customer account.
+func activeCustomer(ctx context.Context, q postgres.Querier, id identity.UserID) error {
+	u, err := identitypg.LoadUser(ctx, q, id, false)
+	if errors.Is(err, postgres.ErrNotFound) {
+		return ErrNotACustomer
+	}
+	if err != nil {
+		return err
+	}
+	if u.Status != identity.UserActive || !slices.Contains(u.Roles, identity.RoleCustomer) {
+		return ErrNotACustomer
+	}
+	return nil
+}
+
+// place runs one placement for customer, with p acting. counter marks a
+// booking staff place at the counter.
+func (s *Service) place(ctx context.Context, p identity.Principal, customer identity.UserID, in PlaceInput, counter bool) (*rentals.Booking, error) {
 	var out *rentals.Booking
 	err := postgres.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if counter {
+			if err := activeCustomer(ctx, tx, customer); err != nil {
+				return err
+			}
+		}
 		// Taken first, so a concurrent retry with the same key finds the booking
 		// committed before it instead of failing on the stock or the coupon use
 		// that booking took. Customers are locked before campaigns and assets.
-		if err := rentalspg.LockCustomerHolds(ctx, tx, p.UserID); err != nil {
+		if err := rentalspg.LockCustomerHolds(ctx, tx, customer); err != nil {
 			return err
 		}
 		if in.RequestKey != "" {
-			id, ok, err := rentalspg.BookingIDByRequestKey(ctx, tx, string(p.UserID), in.RequestKey)
+			id, ok, err := rentalspg.BookingIDByRequestKey(ctx, tx, string(customer), in.RequestKey)
 			if err != nil {
 				return err
 			}
@@ -119,13 +167,13 @@ func (s *Service) PlaceBooking(ctx context.Context, p identity.Principal, in Pla
 			}
 		}
 		now := s.now().UTC()
-		checked, err := s.placeRequest(ctx, tx, p, in, true)
+		checked, err := s.placeRequest(ctx, tx, customer, p.Actor(), in, true, counter)
 		if err != nil {
 			return err
 		}
 		req := checked.req
 		req.Now = now
-		if req.UnpaidHolds, err = rentalspg.UnpaidHolds(ctx, tx, p.UserID, now); err != nil {
+		if req.UnpaidHolds, err = rentalspg.UnpaidHolds(ctx, tx, customer, now); err != nil {
 			return err
 		}
 		pl, err := rentals.PlaceBooking(req)
@@ -156,7 +204,7 @@ func (s *Service) PlaceBooking(ctx context.Context, p identity.Principal, in Pla
 			return err
 		}
 		used, err := promotions.Redeem(func(promotions.CampaignID) promotions.RedemptionID { return promotions.RedemptionID(s.newID()) },
-			pl.Booking.Discounts, string(pl.Booking.ID), p.UserID, now)
+			pl.Booking.Discounts, string(pl.Booking.ID), customer, now)
 		if err != nil {
 			return err
 		}
@@ -168,15 +216,25 @@ func (s *Service) PlaceBooking(ctx context.Context, p identity.Principal, in Pla
 		}
 		out = pl.Booking
 		b := pl.Booking
+		if counter {
+			if err := auditpg.Append(ctx, tx, audit.Event{
+				ID: s.newID(), OccurredAt: now, Actor: p.Actor(), Action: "booking.created_on_behalf", ResourceType: "booking",
+				ResourceID: string(b.ID), Result: audit.ResultSuccess,
+				References: map[string]string{"customer_id": string(customer), "booking_code": b.Code, "accepted_terms": b.TermsVersion},
+			}); err != nil {
+				return err
+			}
+		}
 		if b.Status != rentals.StatusPendingConfirmation {
 			return nil
 		}
 		// The customer and the shop both hear of a held booking (T11): with
 		// manual bank transfers the shop has to record the payment before
-		// the hold ends, whether or not staff confirm.
+		// the hold ends, whether or not staff confirm. A booking the shop's
+		// own staff placed at the counter needs no email to the shop (D54).
 		mode, due := b.Policy.Confirmation.Mode, b.PaymentTerms().DueToConfirm
 		return s.notifyWith(func(n Notifier) error {
-			if err := n.BookingPlaced(ctx, tx, b.CustomerID, b.Code, mode, due, b.HoldExpiresAt); err != nil {
+			if err := n.BookingPlaced(ctx, tx, b.CustomerID, b.Code, mode, due, b.HoldExpiresAt); err != nil || counter {
 				return err
 			}
 			return n.ShopNewBooking(ctx, tx, b.Code, mode, due, b.HoldExpiresAt)
@@ -188,9 +246,10 @@ func (s *Service) PlaceBooking(ctx context.Context, p identity.Principal, in Pla
 	return out, nil
 }
 
-// placeRequest prices the lines from the current catalog, resolves the
-// schedule and reads inventory, locking it when lock is set.
-func (s *Service) placeRequest(ctx context.Context, q postgres.Querier, p identity.Principal, in PlaceInput, lock bool) (placement, error) {
+// placeRequest prices the lines from the current catalog for customer,
+// resolves the schedule and reads inventory, locking it when lock is set.
+// counter applies the rules of a booking staff place at the counter.
+func (s *Service) placeRequest(ctx context.Context, q postgres.Querier, customer identity.UserID, actor identity.Actor, in PlaceInput, lock, counter bool) (placement, error) {
 	cfg, err := s.config(ctx, q)
 	if err != nil {
 		return placement{}, err
@@ -218,7 +277,7 @@ func (s *Service) placeRequest(ctx context.Context, q postgres.Querier, p identi
 		return placement{}, err
 	}
 	// Campaigns are locked before assets, the same order everywhere.
-	pricing, err := s.price(ctx, q, p.UserID, in.CouponCode, lines, lock)
+	pricing, err := s.price(ctx, q, customer, in.CouponCode, lines, lock)
 	if err != nil {
 		return placement{}, err
 	}
@@ -238,9 +297,9 @@ func (s *Service) placeRequest(ctx context.Context, q postgres.Querier, p identi
 		return placement{}, err
 	}
 	out.req = rentals.PlaceRequest{
-		BookingID: rentals.BookingID(s.newID()), Code: ids.Code("BK", 8), CustomerID: p.UserID, Actor: p.Actor(),
+		BookingID: rentals.BookingID(s.newID()), Code: ids.Code("BK", 8), CustomerID: customer, Actor: actor,
 		Schedule: schedule, Calendar: cfg.calendar, Lines: lines, Fulfillment: fulfillment,
-		Pricing: pricing, Policy: cfg.policy, Inventory: view,
+		Pricing: pricing, Policy: cfg.policy, Inventory: view, AtCounter: counter,
 	}
 	return out, nil
 }
@@ -269,6 +328,13 @@ func (s *Service) price(ctx context.Context, q postgres.Querier, customer identi
 	}
 	if req.Usage, err = promotionspg.Usage(ctx, q, customer); err != nil {
 		return nil, err
+	}
+	// The member rule counts completed bookings, read here, never sent by
+	// the client (D60). A guest's quote has no customer and gets none.
+	if customer != "" && slices.ContainsFunc(req.Automatic, func(c promotions.Campaign) bool { return c.Type == promotions.TypeMember }) {
+		if req.Customer.CompletedBookings, err = rentalspg.CompletedBookings(ctx, q, customer); err != nil {
+			return nil, err
+		}
 	}
 	res, err := promotions.Price(req)
 	if err != nil {
@@ -354,8 +420,7 @@ func (s *Service) CheckAvailability(ctx context.Context, in PlaceInput) (Availab
 	var out Availability
 	in.CouponCode = "" // stock does not depend on a discount
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		guest := identity.Principal{UserID: "availability-check"}
-		checked, err := s.placeRequest(ctx, tx, guest, in, false)
+		checked, err := s.placeRequest(ctx, tx, "availability-check", jobActor, in, false, false)
 		if err != nil {
 			return err
 		}
@@ -390,10 +455,34 @@ type QuoteResult struct {
 // read-only snapshot. Guests may quote, so the coupon's per-customer limit is
 // only enforced when placing.
 func (s *Service) Quote(ctx context.Context, in PlaceInput) (QuoteResult, error) {
+	return s.quote(ctx, "quote", in, false)
+}
+
+// QuoteFor prices a request for a signed-in customer exactly as placing it
+// would: their coupon uses and their completed bookings for a member
+// discount (decision D60). Anyone who cannot book for themselves gets the
+// guest quote.
+func (s *Service) QuoteFor(ctx context.Context, p identity.Principal, in PlaceInput) (QuoteResult, error) {
+	if p.UserID == "" || !p.Can(identity.PermBookingCreateOwn) {
+		return s.Quote(ctx, in)
+	}
+	return s.quote(ctx, p.UserID, in, false)
+}
+
+// QuoteAtCounter prices a booking staff would place for customer at the
+// counter (decision D54), with the counter's schedule rules and the
+// customer's coupon uses.
+func (s *Service) QuoteAtCounter(ctx context.Context, p identity.Principal, customer identity.UserID, in PlaceInput) (QuoteResult, error) {
+	if err := p.Require(identity.PermBookingCreateAny); err != nil {
+		return QuoteResult{}, err
+	}
+	return s.quote(ctx, customer, in, true)
+}
+
+func (s *Service) quote(ctx context.Context, customer identity.UserID, in PlaceInput, counter bool) (QuoteResult, error) {
 	var out QuoteResult
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		guest := identity.Principal{UserID: "quote"}
-		checked, err := s.placeRequest(ctx, tx, guest, in, false)
+		checked, err := s.placeRequest(ctx, tx, customer, jobActor, in, false, counter)
 		if err != nil {
 			return err
 		}

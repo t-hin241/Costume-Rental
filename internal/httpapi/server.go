@@ -17,6 +17,7 @@ import (
 	"webee_rentor/internal/identity"
 	"webee_rentor/internal/identity/identityapp"
 	"webee_rentor/internal/platform/ids"
+	"webee_rentor/internal/platform/metrics"
 	"webee_rentor/internal/platform/ratelimit"
 )
 
@@ -42,6 +43,9 @@ type Config struct {
 	Now func() time.Time
 	// Services enables the business API.
 	Services *Services
+	// Metrics counts requests and error codes when set. It is served on a
+	// separate internal listener, never by this handler.
+	Metrics *metrics.Registry
 }
 
 // Server routes requests to the use cases.
@@ -102,6 +106,7 @@ func New(cfg Config, svc *identityapp.Service, auth *identityapp.Auth, ready fun
 	mux.HandleFunc("POST /api/v1/auth/mfa/setup", s.authed(s.mfaSetup))
 	mux.HandleFunc("POST /api/v1/auth/mfa/setup/confirm", s.authed(s.mfaSetupConfirm))
 	mux.HandleFunc("POST /api/v1/auth/mfa/disable", s.authed(s.mfaDisable))
+	mux.HandleFunc("POST /api/v1/auth/mfa/recovery-codes", s.authed(s.regenerateRecoveryCodes))
 
 	mux.HandleFunc("GET /api/v1/admin/users/{id}", s.authed(s.adminUser))
 	mux.HandleFunc("PUT /api/v1/admin/users/{id}/roles/{role}", s.authed(s.grantRole))
@@ -118,12 +123,12 @@ func New(cfg Config, svc *identityapp.Service, auth *identityapp.Auth, ready fun
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { writeError(w, r, errNotFound) })
 
-	var h http.Handler = mux
+	var h http.Handler = matchRoute(mux)
 	h = csrf.Handler(h)
 	h = s.cors(h)
 	h = s.withTimeout(h)
 	h = s.securityHeaders(h)
-	h = recoverAndLog(h)
+	h = s.recoverAndLog(h)
 	h = withRequestID(h)
 	return h, nil
 }
@@ -197,7 +202,33 @@ type ctxKey int
 const (
 	requestIDKey ctxKey = iota
 	userIDKey
+	outcomeKey
 )
+
+// outcome collects, for the request log and metrics, what the inner layers
+// learnt: the matched route pattern and the error code answered.
+type outcome struct {
+	route string
+	code  string
+}
+
+// matchRoute records the pattern the mux matched (the mux sets it on the
+// request it was given, which outer layers do not see).
+func matchRoute(mux *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.ServeHTTP(w, r)
+		if o, ok := r.Context().Value(outcomeKey).(*outcome); ok {
+			o.route = r.Pattern
+		}
+	})
+}
+
+// noteErrorCode remembers the error code answered, for the metrics.
+func noteErrorCode(r *http.Request, code string) {
+	if o, ok := r.Context().Value(outcomeKey).(*outcome); ok {
+		o.code = code
+	}
+}
 
 // withRequestID gives every request a fresh ID, returned in X-Request-ID
 // and attached to its log lines. Client-supplied IDs are not trusted.
@@ -237,12 +268,15 @@ func (s *statusRecorder) Write(b []byte) (int, error) {
 	return s.ResponseWriter.Write(b)
 }
 
-// recoverAndLog logs one line per request (no bodies, no query strings) and
-// turns a panic into a 500 without leaking the stack to the client.
-func recoverAndLog(next http.Handler) http.Handler {
+// recoverAndLog logs one line per request (no bodies, no query strings),
+// counts it in the metrics and turns a panic into a 500 without leaking the
+// stack to the client.
+func (s *Server) recoverAndLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w}
+		out := &outcome{}
+		r = r.WithContext(context.WithValue(r.Context(), outcomeKey, out))
 		defer func() {
 			if v := recover(); v != nil {
 				if v == http.ErrAbortHandler {
@@ -253,8 +287,15 @@ func recoverAndLog(next http.Handler) http.Handler {
 					writeError(rec, r, errInternal)
 				}
 			}
+			took := time.Since(start)
 			slog.InfoContext(r.Context(), "request", "method", r.Method, "path", r.URL.Path,
-				"status", rec.status, "duration_ms", time.Since(start).Milliseconds())
+				"status", rec.status, "duration_ms", took.Milliseconds())
+			if m := s.cfg.Metrics; m != nil {
+				m.ObserveRequest(out.route, rec.status, took)
+				if out.code != "" {
+					m.CountError(out.code)
+				}
+			}
 		}()
 		next.ServeHTTP(rec, r)
 	})

@@ -32,7 +32,8 @@ const (
 	TypeCoupon Type = "COUPON"
 	// TypeOrder discounts the eligible total and is allocated to lines.
 	TypeOrder Type = "ORDER_DISCOUNT"
-	// TypeMember applies to customers in EligibleSegment, at order level.
+	// TypeMember applies, at order level, to customers who completed at
+	// least MinCompletedBookings bookings (decision D60).
 	TypeMember Type = "MEMBER_DISCOUNT"
 )
 
@@ -93,8 +94,9 @@ type Campaign struct {
 	// Eligible items and bundles; both empty means every line.
 	EligibleItemIDs   []catalog.ItemID
 	EligibleBundleIDs []catalog.BundleID
-	// EligibleSegment is required for member discounts.
-	EligibleSegment string
+	// MinCompletedBookings is the member rule (D60): how many completed
+	// bookings a customer needs. At least 1 for member discounts, 0 otherwise.
+	MinCompletedBookings int
 	// Usage limits; 0 means unlimited.
 	UsageLimitTotal       int
 	UsageLimitPerCustomer int
@@ -105,6 +107,9 @@ type Campaign struct {
 	PolicyVersion string
 	Version       int
 }
+
+// maxCompletedBookings bounds the member rule to a sensible number.
+const maxCompletedBookings = 1000
 
 // NormalizeCode upper-cases and trims a coupon code.
 func NormalizeCode(code string) string { return strings.ToUpper(strings.TrimSpace(code)) }
@@ -121,8 +126,12 @@ func (c Campaign) Validate() error {
 		return bad("coupons need an upper-case code")
 	case c.Type != TypeCoupon && c.Code != "":
 		return bad("only coupons have codes")
-	case c.Type == TypeMember && strings.TrimSpace(c.EligibleSegment) == "":
-		return bad("member discounts need a segment")
+	case c.Type == TypeMember && c.MinCompletedBookings < 1:
+		return bad("member discounts need at least one completed booking")
+	case c.Type != TypeMember && c.MinCompletedBookings != 0:
+		return bad("only member discounts count completed bookings")
+	case c.MinCompletedBookings > maxCompletedBookings:
+		return bad(fmt.Sprintf("completed bookings must be at most %d", maxCompletedBookings))
 	case c.Status != StatusDraft && c.Status != StatusActive && c.Status != StatusPaused && c.Status != StatusEnded:
 		return bad("unknown status")
 	case c.ValidFrom.IsZero() || !c.ValidUntil.After(c.ValidFrom):

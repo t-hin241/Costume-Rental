@@ -21,7 +21,7 @@ import (
 )
 
 const columns = `id, coalesce(code, ''), name, type, status, valid_from, valid_until, timezone, currency, value_type,
-	percent, amount, max_discount, minimum_eligible_amount, eligible_item_ids, eligible_bundle_ids, eligible_segment,
+	percent, amount, max_discount, minimum_eligible_amount, eligible_item_ids, eligible_bundle_ids, min_completed_bookings,
 	usage_limit_total, usage_limit_per_customer, combinable, funding, policy_version, version`
 
 func scan(r pgx.CollectableRow) (promotions.Campaign, error) {
@@ -33,7 +33,7 @@ func scan(r pgx.CollectableRow) (promotions.Campaign, error) {
 	var items []catalog.ItemID
 	var bundles []catalog.BundleID
 	if err := r.Scan(&c.ID, &c.Code, &c.Name, &c.Type, &c.Status, &c.ValidFrom, &c.ValidUntil, &c.Timezone, &cur, &c.ValueType,
-		&percent, &amount, &maxDiscount, &minimum, &items, &bundles, &c.EligibleSegment,
+		&percent, &amount, &maxDiscount, &minimum, &items, &bundles, &c.MinCompletedBookings,
 		&c.UsageLimitTotal, &c.UsageLimitPerCustomer, &c.Combinable, &c.Funding, &c.PolicyVersion, &c.Version); err != nil {
 		return c, err
 	}
@@ -97,20 +97,20 @@ func Save(ctx context.Context, q postgres.Querier, c promotions.Campaign, now ti
 	}
 	tag, err := q.Exec(ctx, `
 		INSERT INTO promotion_campaigns (id, code, name, type, status, valid_from, valid_until, timezone, currency, value_type,
-			percent, amount, max_discount, minimum_eligible_amount, eligible_item_ids, eligible_bundle_ids, eligible_segment,
+			percent, amount, max_discount, minimum_eligible_amount, eligible_item_ids, eligible_bundle_ids, min_completed_bookings,
 			usage_limit_total, usage_limit_per_customer, combinable, funding, policy_version, version, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
 		ON CONFLICT (id) DO UPDATE SET code = EXCLUDED.code, name = EXCLUDED.name, type = EXCLUDED.type, status = EXCLUDED.status,
 			valid_from = EXCLUDED.valid_from, valid_until = EXCLUDED.valid_until, value_type = EXCLUDED.value_type,
 			percent = EXCLUDED.percent, amount = EXCLUDED.amount, max_discount = EXCLUDED.max_discount,
 			minimum_eligible_amount = EXCLUDED.minimum_eligible_amount, eligible_item_ids = EXCLUDED.eligible_item_ids,
-			eligible_bundle_ids = EXCLUDED.eligible_bundle_ids, eligible_segment = EXCLUDED.eligible_segment,
+			eligible_bundle_ids = EXCLUDED.eligible_bundle_ids, min_completed_bookings = EXCLUDED.min_completed_bookings,
 			usage_limit_total = EXCLUDED.usage_limit_total, usage_limit_per_customer = EXCLUDED.usage_limit_per_customer,
 			combinable = EXCLUDED.combinable, policy_version = EXCLUDED.policy_version, version = EXCLUDED.version,
 			updated_at = EXCLUDED.updated_at
 		WHERE promotion_campaigns.version < EXCLUDED.version`,
 		c.ID, code, c.Name, c.Type, c.Status, c.ValidFrom.UTC(), c.ValidUntil.UTC(), c.Timezone, c.MinimumEligibleAmount.Currency(), c.ValueType,
-		percent, amount, maxDiscount, c.MinimumEligibleAmount.Amount(), items, bundles, c.EligibleSegment,
+		percent, amount, maxDiscount, c.MinimumEligibleAmount.Amount(), items, bundles, c.MinCompletedBookings,
 		c.UsageLimitTotal, c.UsageLimitPerCustomer, c.Combinable, c.Funding, c.PolicyVersion, c.Version, now.UTC())
 	if postgres.IsUniqueViolation(err, "promotion_campaigns_code") {
 		return fmt.Errorf("coupon code %s: %w", c.Code, postgres.ErrDuplicate)

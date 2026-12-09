@@ -654,6 +654,8 @@ type campaignDTO struct {
 	Combinable bool                  `json:"combinable"`
 	Used       int                   `json:"used"`
 	UsageLimit *int                  `json:"usage_limit"`
+	// MinCompletedBookings is the member rule (D60); null for other types.
+	MinCompletedBookings *int `json:"min_completed_bookings"`
 }
 
 func campaignOf(c backoffice.CampaignView) campaignDTO {
@@ -668,6 +670,9 @@ func campaignOf(c backoffice.CampaignView) campaignDTO {
 	}
 	if c.UsageLimitTotal > 0 {
 		out.UsageLimit = &c.UsageLimitTotal
+	}
+	if c.Type == promotions.TypeMember {
+		out.MinCompletedBookings = &c.MinCompletedBookings
 	}
 	return out
 }
@@ -699,6 +704,8 @@ func (s *Server) saveCampaign(w http.ResponseWriter, r *http.Request, p identity
 		ValidUntil string               `json:"valid_until"`
 		Combinable bool                 `json:"combinable"`
 		UsageLimit *int                 `json:"usage_limit"`
+		// MinCompletedBookings is required for MEMBER_DISCOUNT (D60).
+		MinCompletedBookings *int `json:"min_completed_bookings"`
 	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
@@ -731,6 +738,9 @@ func (s *Server) saveCampaign(w http.ResponseWriter, r *http.Request, p identity
 	}
 	if in.UsageLimit != nil {
 		c.UsageLimitTotal = *in.UsageLimit
+	}
+	if in.MinCompletedBookings != nil && in.Type == promotions.TypeMember {
+		c.MinCompletedBookings = *in.MinCompletedBookings
 	}
 	saved, err := s.svc.Backoffice.SaveCampaign(r.Context(), p, promotions.CampaignID(id), c)
 	if err != nil {

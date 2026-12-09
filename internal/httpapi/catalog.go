@@ -208,10 +208,14 @@ func (s *Server) offering(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) storeInfo(w http.ResponseWriter, _ *http.Request) {
 	info := s.svc.Store
-	// No payment gateway is integrated yet, so money is taken at the counter.
+	online, channels := s.svc.Rentals.OnlinePayment()
+	methods := []string{"CASH", "BANK_TRANSFER"}
+	if online {
+		methods = append(methods, "GATEWAY")
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"name": info.Name, "address": info.Address, "phone": info.Phone, "email": info.Email, "hours": info.Hours,
-		"online_payment_available": false, "payment_methods": []string{"CASH", "BANK_TRANSFER"}, "payment_channels": []string{},
+		"online_payment_available": online, "payment_methods": methods, "payment_channels": nonNil(channels),
 		"payment_instructions": info.PaymentInstructions,
 	})
 }
@@ -237,6 +241,11 @@ func (s *Server) storeCalendar(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	writeCalendar(w, c)
+}
+
+// writeCalendar answers a calendar, online or at the counter.
+func writeCalendar(w http.ResponseWriter, c rentalsapp.Calendar) {
 	type slotDTO struct {
 		ID    string `json:"id"`
 		Label string `json:"label"`
@@ -498,11 +507,25 @@ func (s *Server) quote(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	q, err := s.svc.Rentals.Quote(r.Context(), in)
+	// Signed in, the quote counts the customer's own coupon uses and
+	// completed bookings (D60), as placing the booking will; a guest, or a
+	// session that does not check out, gets the guest quote.
+	var p identity.Principal
+	if c, err := r.Cookie(s.cookieName()); err == nil {
+		if who, _, err := s.auth.Authenticate(r.Context(), c.Value); err == nil {
+			p = who
+		}
+	}
+	q, err := s.svc.Rentals.QuoteFor(r.Context(), p, in)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
+	writeQuote(w, q)
+}
+
+// writeQuote answers a quote, online or at the counter.
+func writeQuote(w http.ResponseWriter, q rentalsapp.QuoteResult) {
 	b := q.Booking
 	terms := b.PaymentTerms()
 	var treatment *rentals.ReservationTreatment

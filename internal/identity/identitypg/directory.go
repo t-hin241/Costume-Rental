@@ -98,3 +98,40 @@ func UserPage(ctx context.Context, q postgres.Querier, f UserFilter) ([]UserRow,
 	}
 	return out, total, nil
 }
+
+// CustomerMatch is an active customer account found by staff at the counter.
+type CustomerMatch struct {
+	ID      identity.UserID
+	Contact identity.Contact
+}
+
+// FindCustomers finds active customer accounts by exact email (case
+// ignored) or by phone number, comparing the last 9 digits so 0901234567
+// and +84 901 234 567 match. An empty criterion is not used.
+func FindCustomers(ctx context.Context, q postgres.Querier, email, phoneDigits string, limit int) ([]CustomerMatch, error) {
+	rows, err := q.Query(ctx, `
+		SELECT u.id, u.email, coalesce(p.full_name, ''), coalesce(p.phone, '')
+		FROM users u
+		JOIN user_roles r ON r.user_id = u.id AND r.role = 'customer'
+		LEFT JOIN customer_profiles p ON p.user_id = u.id
+		WHERE u.status = 'ACTIVE' AND (
+			($1 <> '' AND lower(u.email) = lower($1)) OR
+			($2 <> '' AND right(regexp_replace(coalesce(p.phone, ''), '[^0-9]', '', 'g'), 9) = right($2, 9)))
+		ORDER BY u.created_at, u.id LIMIT $3`, email, phoneDigits, limit)
+	if err != nil {
+		return nil, fmt.Errorf("find customers: %w", err)
+	}
+	defer rows.Close()
+	var out []CustomerMatch
+	for rows.Next() {
+		var m CustomerMatch
+		if err := rows.Scan(&m.ID, &m.Contact.Email, &m.Contact.Name, &m.Contact.Phone); err != nil {
+			return nil, fmt.Errorf("find customers: %w", err)
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("find customers: %w", err)
+	}
+	return out, nil
+}

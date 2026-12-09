@@ -99,3 +99,30 @@ func (s *Store) Open(_ context.Context, name string) (media.File, error) {
 
 // Delete removes a file; one already gone is not an error.
 func (s *Store) Delete(_ context.Context, name string) error { return s.remove(name) }
+
+// List returns the regular files of the folder, not those of subfolders.
+// A file removed while listing is left out.
+func (s *Store) List(ctx context.Context) ([]media.Entry, error) {
+	dir, err := fs.ReadDir(s.root.FS(), ".")
+	if err != nil {
+		return nil, fmt.Errorf("list media folder: %w", err)
+	}
+	out := make([]media.Entry, 0, len(dir))
+	for _, d := range dir {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !d.Type().IsRegular() {
+			continue
+		}
+		info, err := d.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("list media folder: %w", err)
+		}
+		out = append(out, media.Entry{Name: d.Name(), ModTime: info.ModTime()})
+	}
+	return out, nil
+}

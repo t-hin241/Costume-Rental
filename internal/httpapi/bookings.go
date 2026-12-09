@@ -20,9 +20,6 @@ import (
 	"webee_rentor/internal/rentals/rentalsapp"
 )
 
-// errGatewayUnavailable answers online payment while no provider is connected.
-var errGatewayUnavailable = &apiError{Status: http.StatusConflict, Code: "payments.gateway_unavailable", Message: "online payment is not available"}
-
 type customerDTO struct {
 	ID    identity.UserID `json:"id"`
 	Name  string          `json:"name"`
@@ -307,7 +304,7 @@ type bookingDetail struct {
 	Finance        financeDTO              `json:"finance"`
 	Fees           []feeDTO                `json:"fees"`
 	Actions        []rentals.BookingAction `json:"actions"`
-	PaymentOptions []any                   `json:"payment_options"`
+	PaymentOptions []paymentOptionDTO      `json:"payment_options"`
 	// Modification is the change waiting for a decision, if any.
 	Modification *modificationDTO `json:"modification"`
 	// ContactNotes are staff notes on reaching the customer; staff only.
@@ -354,7 +351,10 @@ func detailOf(d rentalsapp.Detail) bookingDetail {
 		Fees: mapped(d.Fees, func(f rentalsapp.FeeView) feeDTO {
 			return feeDTO{ID: f.ID, Kind: f.Kind, Status: f.Status, Amount: moneyOf(f.Amount), AssetCode: f.AssetCode, Basis: f.Basis, CreatedAt: f.ProposedAt, Actions: nonNil(f.Actions)}
 		}),
-		Actions: nonNil(d.Actions), PaymentOptions: []any{},
+		Actions: nonNil(d.Actions),
+		PaymentOptions: mapped(d.PaymentOptions, func(o payments.OnlineOption) paymentOptionDTO {
+			return paymentOptionDTO{Purpose: o.Purpose, Amount: moneyOf(o.Amount)}
+		}),
 	}
 }
 
@@ -723,16 +723,6 @@ func (s *Server) recordPayment(w http.ResponseWriter, r *http.Request, p identit
 		})
 		return err
 	})
-}
-
-// startPaymentSession and paymentSession are the hosted checkout of the API
-// contract. They answer plainly until a payment provider is connected.
-func (s *Server) startPaymentSession(w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Session) {
-	writeError(w, r, errGatewayUnavailable)
-}
-
-func (s *Server) paymentSession(w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Session) {
-	writeError(w, r, errGatewayUnavailable)
 }
 
 func (s *Server) approveRefund(w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Session) {

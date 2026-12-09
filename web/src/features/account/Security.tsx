@@ -54,6 +54,8 @@ function TwoFactor() {
   const [codes, setCodes] = useState<string[] | null>(null);
   const [code, setCode] = useState('');
   const [disabling, setDisabling] = useState(false);
+  const [regenerating, setRegenerating] = useState(false);
+  const [password, setPassword] = useState('');
 
   const refreshSession = () => client.invalidateQueries({ queryKey: ['session'] });
 
@@ -77,6 +79,16 @@ function TwoFactor() {
     },
   });
 
+  const regenerate = useAction(() => authApi.mfaRecoveryCodes(password, code.trim()), {
+    inline: true,
+    onSuccess: (r) => {
+      setRegenerating(false);
+      setPassword('');
+      setCode('');
+      setCodes(r.recovery_codes);
+    },
+  });
+
   const enabled = Boolean(session?.mfa);
   const required = Boolean(session?.roles.some((r) => r === 'admin' || r === 'finance'));
 
@@ -90,6 +102,12 @@ function TwoFactor() {
           {!enabled && <Button variant="dark" loading={start.isPending} onClick={() => start.mutate(undefined)}>Bật xác thực hai bước</Button>}
           {enabled && !required && <Button variant="outline" onClick={() => setDisabling(true)}>Tắt xác thực hai bước</Button>}
         </div>
+        {enabled && (
+          <div className="stack">
+            <p className="small muted">Dùng hết hoặc lộ mã khôi phục? Tạo bộ mã mới; các mã cũ sẽ không dùng được nữa.</p>
+            <div><Button variant="outline" onClick={() => setRegenerating(true)}>Tạo lại mã khôi phục</Button></div>
+          </div>
+        )}
       </div>
 
       <Modal open={enrollment !== null} title="Bật xác thực hai bước" onClose={() => setEnrollment(null)}>
@@ -107,6 +125,19 @@ function TwoFactor() {
 
       <Modal open={codes !== null} title="Lưu mã khôi phục" onClose={() => setCodes(null)}>
         {codes && <RecoveryCodes codes={codes} onDone={() => setCodes(null)} />}
+      </Modal>
+
+      <Modal open={regenerating} title="Tạo lại mã khôi phục" onClose={() => setRegenerating(false)}>
+        <form className="stack" onSubmit={(e) => { e.preventDefault(); regenerate.mutate(undefined); }}>
+          <FormError error={regenerate.error} inlineFields />
+          <Field label="Mật khẩu hiện tại" required error={fieldError(regenerate.error, 'password')}>
+            <Input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+          </Field>
+          <Field label="Mã 6 số từ ứng dụng xác thực" required hint="Không dùng mã khôi phục ở bước này.">
+            <Input autoComplete="one-time-code" value={code} maxLength={32} onChange={(e) => setCode(e.target.value)} required />
+          </Field>
+          <Button type="submit" block disabled={!password || !code.trim()} loading={regenerate.isPending}>Tạo mã mới</Button>
+        </form>
       </Modal>
 
       <Modal open={disabling} title="Tắt xác thực hai bước" onClose={() => setDisabling(false)}>

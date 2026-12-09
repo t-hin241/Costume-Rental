@@ -145,10 +145,10 @@ func TestStackingMustBeDeclared(t *testing.T) {
 	member := promotions.Campaign{
 		ID: "member", Name: "Thành viên", Type: promotions.TypeMember, Status: promotions.StatusActive,
 		ValidFrom: now.Add(-time.Hour), ValidUntil: now.Add(time.Hour), ValueType: promotions.ValuePercent, Percent: 5,
-		MinimumEligibleAmount: vnd(0), EligibleSegment: "gold", Funding: promotions.FundingMerchant, PolicyVersion: "promo-v1", Version: 1,
+		MinimumEligibleAmount: vnd(0), MinCompletedBookings: 3, Funding: promotions.FundingMerchant, PolicyVersion: "promo-v1", Version: 1,
 	}
 	c := coupon("TEN", 10)
-	gold := promotions.Customer{ID: "u1", Segments: []string{"gold"}}
+	gold := promotions.Customer{ID: "u1", CompletedBookings: 3}
 	if _, err := promotions.Price(promotions.Request{Currency: money.VND, Lines: lines(200_000), Customer: gold,
 		Automatic: []promotions.Campaign{member}, CouponCode: "TEN", Coupon: &c, Now: now}); !errors.Is(err, promotions.ErrNotCombinable) {
 		t.Fatalf("non-combinable stack err = %v", err)
@@ -161,7 +161,48 @@ func TestStackingMustBeDeclared(t *testing.T) {
 	}
 	plain := price(t, promotions.Request{Lines: lines(200_000), Customer: promotions.Customer{ID: "u2"}, Automatic: []promotions.Campaign{member}})
 	if !plain.Discount.IsZero() {
-		t.Fatal("member discount needs the segment")
+		t.Fatal("member discount needs completed bookings")
+	}
+}
+
+// Decision D60: a member discount needs at least MinCompletedBookings
+// completed bookings; guests never get it; the snapshot keeps the rule and
+// what the customer had.
+func TestMemberDiscountCountsCompletedBookings(t *testing.T) {
+	member := promotions.Campaign{
+		ID: "loyal", Name: "Khách quen", Type: promotions.TypeMember, Status: promotions.StatusActive,
+		ValidFrom: now.Add(-time.Hour), ValidUntil: now.Add(time.Hour), ValueType: promotions.ValuePercent, Percent: 10,
+		MinimumEligibleAmount: vnd(0), MinCompletedBookings: 2, Funding: promotions.FundingMerchant, PolicyVersion: "promo-v1", Version: 1,
+	}
+	for _, tc := range []struct {
+		customer promotions.Customer
+		discount int64
+	}{
+		{promotions.Customer{}, 0},
+		{promotions.Customer{CompletedBookings: 5}, 0}, // a guest cannot claim a history
+		{promotions.Customer{ID: "u1", CompletedBookings: 1}, 0},
+		{promotions.Customer{ID: "u1", CompletedBookings: 2}, 20_000},
+		{promotions.Customer{ID: "u1", CompletedBookings: 9}, 20_000},
+	} {
+		r := price(t, promotions.Request{Lines: lines(200_000), Customer: tc.customer, Automatic: []promotions.Campaign{member}})
+		if r.Discount.Amount() != tc.discount {
+			t.Errorf("%+v: discount %d, want %d", tc.customer, r.Discount.Amount(), tc.discount)
+		}
+		if tc.discount > 0 && (r.Applied[0].MinCompletedBookings != 2 || r.Applied[0].CustomerCompletedBookings != tc.customer.CompletedBookings) {
+			t.Errorf("snapshot = %+v", r.Applied[0])
+		}
+	}
+	for name, mutate := range map[string]func(*promotions.Campaign){
+		"member without a rule":  func(c *promotions.Campaign) { c.MinCompletedBookings = 0 },
+		"order with a rule":      func(c *promotions.Campaign) { c.Type = promotions.TypeOrder },
+		"rule beyond the bounds": func(c *promotions.Campaign) { c.MinCompletedBookings = 1001 },
+		"negative rule":          func(c *promotions.Campaign) { c.MinCompletedBookings = -1 },
+	} {
+		c := member
+		mutate(&c)
+		if err := c.Validate(); !errors.Is(err, promotions.ErrCampaignInvalid) {
+			t.Errorf("%s: err = %v", name, err)
+		}
 	}
 }
 

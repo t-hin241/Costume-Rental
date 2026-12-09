@@ -2,7 +2,7 @@
 
 Tài liệu này mô tả API mà giao diện đang dùng và phần còn chờ tích hợp bên ngoài. Kiểu dữ liệu chi tiết nằm ở [src/lib/api/types.ts](src/lib/api/types.ts), danh sách lời gọi ở [src/lib/api/endpoints.ts](src/lib/api/endpoints.ts). Mock trong `src/mocks/` chỉ minh họa hợp đồng, không phải chính sách.
 
-Trạng thái ngày 2026-12-08: backend phục vụ mọi endpoint trong mục 2. Riêng thanh toán trực tuyến và giao nhận tận nơi chưa chạy, xem mục 3.
+Trạng thái ngày 2026-12-09: backend phục vụ mọi endpoint trong mục 2. Thanh toán trực tuyến (payOS) có code nhưng bật khi triển khai có credential; giao nhận tận nơi chờ cấu hình, xem mục 3.
 
 ## 1. Quy ước chung
 
@@ -27,6 +27,7 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 | Phương thức, đường dẫn | Màn hình |
 |---|---|
 | Các route `/auth/*` | Đăng nhập, đăng ký, xác minh email, quên mật khẩu, MFA, bảo mật |
+| `POST /auth/mfa/recovery-codes` | Đăng nhập, `{ password, code }`; `code` là mã từ ứng dụng (mã khôi phục bị từ chối). Session phải đã qua MFA (`403 identity.mfa_session_required`); sai mật khẩu `400` field `password`, sai mã `400 identity.invalid_mfa_code`; chưa bật MFA `409 identity.mfa_not_enabled`; chung hạn mức thao tác MFA 10/15 phút/người. Trả `{ recovery_codes }` (10 mã mới, hiện một lần); mã cũ hết hiệu lực (D59) |
 | `GET /admin/users/{id}`, `PUT`/`DELETE /admin/users/{id}/roles/{role}` | Người dùng |
 | `POST /admin/users/{id}/lock`, `/unlock`, `/mfa-reset` | Người dùng. Tài khoản `CLOSED` (đóng theo yêu cầu, D50) không mở khóa được: `409 identity.account_closed` |
 | `GET`/`POST /admin/permission-matrix` | Phân quyền |
@@ -46,7 +47,7 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 | `GET /policies/terms` | Điều khoản thuê đang hiệu lực: `{ terms: { version, title, body } \| null }` (D50) |
 | `GET /media/{name}` | Ảnh đã tải lên, cache lâu dài vì tên ngẫu nhiên và file không đổi |
 | `POST /availability` | Kiểm tra tham khảo, có giới hạn tần suất theo IP |
-| `POST /quotes` | Báo giá đủ các khoản, có giới hạn tần suất theo IP |
+| `POST /quotes` | Báo giá đủ các khoản, có giới hạn tần suất theo IP. Có session khách thì tính theo khách đó (lượt coupon, ưu đãi thành viên D60) như lúc đặt; không có hoặc session không hợp lệ thì báo giá như khách vãng lai |
 
 `POST /bookings`, `/availability`, `/quotes` nhận `address` (`recipient_name`, `phone`, `line`, `ward_code`) khi có chiều `COURIER`; thiếu thì `400`, phường ngoài khu vực thì `400 delivery.out_of_service_area`, không có ngoại lệ (D42). Tỉnh lấy theo khu vực của phường.
 
@@ -56,7 +57,7 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 
 | Phương thức, đường dẫn | Quyền |
 |---|---|
-| `POST /bookings` (bắt buộc `request_key`, tối đa 64 ký tự) | `booking.create_own`. Gửi lại cùng key, kể cả đồng thời, trả về đơn đã tạo. Đã có `max_unpaid_holds` đơn đang giữ hàng chưa thu đồng nào thì trả `409 rentals.too_many_unpaid_holds`; thanh toán, hủy hoặc hết hạn giữ hàng thì đơn đó thôi được tính. Khi đã đăng điều khoản thuê, body phải có `accepted_terms` đúng phiên bản đang hiệu lực: thiếu thì `400 rentals.terms_not_accepted`, sai bản thì `409 rentals.terms_outdated`; `BookingDetail` có `terms_version`, `terms_accepted_at` (D50) |
+| `POST /bookings` (bắt buộc `request_key`, tối đa 64 ký tự) | `booking.create_own`. Khách hàng luôn đặt cho chính mình: body có `customer_id` bị `400 request.invalid_body`. Gửi lại cùng key, kể cả đồng thời, trả về đơn đã tạo. Đã có `max_unpaid_holds` đơn đang giữ hàng chưa thu đồng nào thì trả `409 rentals.too_many_unpaid_holds`; thanh toán, hủy hoặc hết hạn giữ hàng thì đơn đó thôi được tính. Khi đã đăng điều khoản thuê, body phải có `accepted_terms` đúng phiên bản đang hiệu lực: thiếu thì `400 rentals.terms_not_accepted`, sai bản thì `409 rentals.terms_outdated`; `BookingDetail` có `terms_version`, `terms_accepted_at` (D50) |
 | `GET /me/bookings?scope=active\|history` | `booking.read_own` |
 | `GET /bookings/{id}` | own hoặc `booking.read_all` |
 | `GET /bookings/{id}/cancellation-preview?reason=` | own hoặc `booking.cancel_any`. Khách luôn thấy điều khoản của khách; nhân viên truyền `NO_SHOW` hoặc `STAFF_DECISION`. Chạy đúng luật hủy thật, không lưu gì. Thời gian báo trước tính đến ngày nhận sớm nhất đơn từng có, không phải `pickup_at` hiện tại |
@@ -68,7 +69,7 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 | `POST /modifications/{id}/cancel` `{ note }` | `booking.modify_own`/`_any`. Khách rút yêu cầu đang mở |
 | `GET /bookings/{id}/deliveries` | own (`delivery.read_own`) hoặc `delivery.read_all`. Mỗi vận đơn: chiều, trạng thái, khung giờ, mã vận đơn, địa chỉ. Khách không nhận các trường xử lý nội bộ (`attempts`, `actions` rỗng). Nhân viên thấy đủ địa chỉ và SĐT người nhận theo cùng quy tắc D40, ngoài ra chỉ thấy tên, phường và 3 số cuối (D43) |
 | `POST /bookings/{id}/delivery-complaints` `{ kind, asset_ids, description, evidence }` | `complaint.create_own` (đơn của mình) hoặc `delivery.manage` (ghi thay khách). Xem mục "Khiếu nại sau khi nhận hàng". Trả `201` với `BookingDetail` |
-| `POST /evidence` | Đăng nhập, `complaint.create_own` hoặc `delivery.manage`; 30 lần/giờ/người. Body là chính file ảnh như `POST /admin/media/images`. Trả `201 { name, url, content_type, size }`; đưa `name` vào `evidence` của khiếu nại |
+| `POST /evidence` | Đăng nhập, `complaint.create_own` hoặc `delivery.manage`; 30 lần/giờ/người. Body là chính file ảnh như `POST /admin/media/images`. Trả `201 { name, url, content_type, size }`; đưa `name` vào `evidence` của khiếu nại. Ảnh không gắn vào khiếu nại nào bị xóa sau 7 ngày (D55) |
 | `GET /evidence/{name}` | Người tải lên, khách chủ đơn có khiếu nại dùng ảnh, hoặc `delivery.manage`; người khác nhận `404`. `Cache-Control: private, no-store` |
 | `GET`/`PUT /me/profile` | Đăng nhập |
 | `GET /me/data-export` | Đăng nhập; 5 lần/giờ/người. File JSON (`Content-Disposition: attachment`): `account` (email, họ tên, SĐT), `bookings` (đúng `BookingDetail` khách thấy, kèm `deliveries`), `support`. Không có dữ liệu nội bộ. Có audit `customer.data_exported` (D50) |
@@ -82,6 +83,10 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 | Phương thức, đường dẫn | Quyền |
 |---|---|
 | `GET /bookings?q&status&from&to&page` | `booking.read_all`. Tìm theo SĐT chỉ ra đơn chưa kết thúc hoặc kết thúc chưa quá 30 ngày (trừ admin). Mọi tóm tắt đơn (`customer.phone`) chỉ hiện 3 số cuối, dạng `***567`, khi đơn đã kết thúc quá 30 ngày và tiền đã quyết toán; khách và admin luôn thấy đủ số (D40) |
+| `GET /ops/customers?email=` hoặc `?phone=` | `booking.create_any`. Đặt tại quầy (D54): tìm tài khoản customer đang hoạt động theo email chính xác (không phân biệt hoa thường) hoặc SĐT (so 9 số cuối, viết kiểu nào cũng được). Trả `{ items: [{ id, email, full_name, phone }] }`, tối đa 10, `phone` che còn 3 số cuối; không tìm theo một phần chữ, không trả tài khoản nhân viên. Thiếu cả hai: `400` |
+| `POST /ops/customers` `{ email, full_name, phone }` | `booking.create_any`. Tạo tài khoản customer cho khách tại quầy: chưa có mật khẩu, chưa xác minh; khách nhận email kích hoạt (link `/reset-password`, 24 giờ, đặt mật khẩu xong thì email được xác minh). Email đã có tài khoản: `409 identity.customer_exists`. Có audit `user.created_at_counter`. Trả `201 { id, email, full_name, phone }` |
+| `GET /ops/counter-calendar?from&to&outbound` | `booking.create_any`. Như `GET /store/calendar` nhưng không áp thời gian đặt trước tối thiểu và slot quầy đang diễn ra vẫn được mở tới khi kết thúc |
+| `POST /ops/quotes`, `POST /ops/bookings` | `booking.create_any`. Body như `/quotes` và `/bookings` thêm `customer_id` (tài khoản customer đang hoạt động, nếu không `400 rentals.not_a_customer`). Mọi luật của đặt online áp dụng, trừ thời gian đặt trước tối thiểu; được đặt slot quầy đang diễn ra (giờ nhận là đầu slot). `accepted_terms` là bản điều khoản khách đồng ý tại quầy. Hạn mức `max_unpaid_holds`, coupon và `request_key` tính theo khách. Audit `booking.created_on_behalf`; cửa hàng không nhận email đơn mới. `POST /ops/bookings` bắt buộc `request_key`, trả `201 BookingDetail` |
 | `POST /bookings/{id}/confirm` | `booking.confirm` |
 | `POST /bookings/{id}/start-preparation` | `rental.prepare` |
 | `POST /bookings/{id}/allocations/{allocation}/replace` `{ reason }` | `rental.prepare`. Trước bàn giao, đổi tài sản đã giữ sang một tài sản khác cùng size đang `READY` và trống trong khoảng giữ hàng; tài sản cũ được trả ngay trong cùng transaction. Không còn tài sản cùng size: `409 rentals.no_replacement_asset` (đơn giữ nguyên); khi đó đổi size bằng sửa đơn với `store_fault`, đổi lịch hoặc hủy. Allocation của đơn khác: `400 rentals.asset_mismatch`. Sau bàn giao: `409 rentals.invalid_transition`. Trả `BookingDetail` |
@@ -158,13 +163,13 @@ Chỉ đơn giao tận nơi đã được hãng giao, trong `complaint_window` (
 | `POST /admin/terms` `{ version, title, body, reason }` | `policy.manage`. Đăng phiên bản điều khoản thuê mới và cho hiệu lực (bất biến; phiên bản trùng bị từ chối); `201` (D50) |
 | `GET /admin/audit-events?q&result&page` | `audit.read` |
 | `GET`/`POST`/`PUT /admin/catalog/items`, `/bundles` | `catalog.manage`. `category_ids` là danh sách có thứ tự, tối đa 10, danh mục đầu tiên hiện trên thẻ sản phẩm |
-| `POST /admin/media/images` | `catalog.manage`, 300 lần/giờ/người. Body là chính file ảnh (không multipart). Trả `201 { url, content_type, size }`; đưa `url` vào `images` của món hoặc bộ. Nội dung file quyết định định dạng: chỉ nhận JPEG, PNG, WebP, lỗi `media.unsupported_image`; quá `MEDIA_MAX_BYTES` hoặc quá 50 triệu điểm ảnh trả `media.file_too_large`. Ảnh tải lên nhưng không được lưu vào sản phẩm vẫn nằm trên ổ đĩa |
+| `POST /admin/media/images` | `catalog.manage`, 300 lần/giờ/người. Body là chính file ảnh (không multipart). Trả `201 { url, content_type, size }`; đưa `url` vào `images` của món hoặc bộ. Nội dung file quyết định định dạng: chỉ nhận JPEG, PNG, WebP, lỗi `media.unsupported_image`; quá `MEDIA_MAX_BYTES` hoặc quá 50 triệu điểm ảnh trả `media.file_too_large`; file hỏng (thiếu phần cuối, cấu trúc sai) cũng là `media.unsupported_image`. File lưu đã bỏ metadata máy ảnh (EXIF gồm GPS, XMP, IPTC, ghi chú), giữ hướng xoay của JPEG, nên `size` có thể nhỏ hơn file gửi lên. Ảnh không món, bộ hay danh mục nào dùng bị xóa sau 7 ngày kể từ lúc tải lên (D55) |
 | `POST`/`PUT /admin/catalog/categories`, `/packages` | `catalog.manage` |
 | `GET /admin/policies/active`, `POST /admin/policies` | `policy.manage`. Luật không có trên màn hình (phí chủ động hủy, giao nhận) được giữ nguyên khi xuất bản |
 | `GET /admin/store-calendar` | `policy.manage`. Trang Lịch cửa hàng (T11): `slots[]` `{ kind: COUNTER\|DELIVERY, weekday (0 = Chủ nhật), id, start, end }` chỉ đọc (đổi bằng `cmd/policy`); `closures[]` `{ date: YYYY-MM-DD, reason }` từ hôm nay; `recurring_closures[]` `{ date: MM-DD, reason }`; `affected_bookings[]` `{ id, code, status, pickup_at, due_at, on_pickup, on_due }` là đơn mở (chờ xác nhận, đã xác nhận, đang chuẩn bị, đang thuê) có lúc nhận hoặc hạn trả rơi vào ngày nghỉ từ hôm nay, tối đa 200; đơn đang thuê chỉ xét hạn trả |
 | `POST /admin/store-calendar/closures` `{ date: YYYY-MM-DD, reason }`, `POST /admin/store-calendar/recurring-closures` `{ date: MM-DD, reason }` | `policy.manage`. `reason` (tối đa 200 ký tự) hiện cho khách trên lịch đặt đơn. Đơn đã đặt giữ lịch (D25); trả `201 { closure, affected_bookings }` gồm các đơn rơi vào ngày vừa thêm. Ngày trước hôm nay `400 calendar.closure_past`, đã nghỉ `409 calendar.already_closed`. Có audit |
 | `DELETE /admin/store-calendar/closures/{YYYY-MM-DD}`, `DELETE /admin/store-calendar/recurring-closures/{MM-DD}` (body bắt buộc `reason`) | `policy.manage`. Mở lại ngày đó; `204`. Ngày chưa nghỉ `404 calendar.not_closed`, ngày trước hôm nay `400 calendar.closure_past`. Có audit |
-| `GET`/`POST`/`PUT /admin/promotions` | `promotion.manage`. `valid_until` là ngày cuối còn hiệu lực |
+| `GET`/`POST`/`PUT /admin/promotions` | `promotion.manage`. `valid_until` là ngày cuối còn hiệu lực. `MEMBER_DISCOUNT` bắt buộc `min_completed_bookings` (1–1000, số đơn đã hoàn tất tối thiểu, D60), loại khác trả `null`; thiếu thì `400 promotions.campaign_invalid` |
 | `GET /admin/tax/profiles` | `revenue.read` hoặc `tax.manage`. Lịch sử hồ sơ thuế, cũ nhất trước (D41) |
 | `POST /admin/tax/profiles` | `tax.manage`. `{ version, annual_revenue_threshold, threshold_effective_from, warning_percents, effective_from }`; mốc tăng dần trong 1..99. Phiên bản đầu được bắt đầu trong quá khứ; sau đó phải từ hôm nay (`409 tax.profile_retroactive`); tự đóng phiên bản đang mở. Trả `201` |
 | `GET /admin/revenue/year?year=` | `revenue.read`. Mặc định năm hiện tại. `has_profile: false` khi chưa có hồ sơ; `level` `BELOW`/`WARNING`/`EXCEEDED`, `mark` là mốc cao nhất đã chạm, `percent` làm tròn xuống, `pending_bookings` là số đơn đã kết thúc chưa ghi nhận |
@@ -184,23 +189,21 @@ Chỉ đơn giao tận nơi đã được hãng giao, trong `complaint_window` (
 
 | Phần | Hành vi hiện tại | Cần gì để chạy |
 |---|---|---|
-| Thanh toán trực tuyến | `online_payment_available: false`, `payment_options` rỗng. `POST /bookings/{id}/payment-sessions` và `GET /payment-sessions/{id}` trả `409 payments.gateway_unavailable`. Khách thanh toán tại quầy hoặc chuyển khoản, nhân viên ghi nhận | Chọn nhà cung cấp cổng, viết adapter và webhook (mục 4) |
+| Thanh toán trực tuyến | Có code (payOS, mục 4) nhưng tắt khi server chưa có `PAYOS_*`: `online_payment_available: false`, `payment_options` rỗng, `POST /bookings/{id}/payment-sessions` trả `409 payments.gateway_unavailable`, webhook trả `409`. Khách thanh toán tại quầy hoặc chuyển khoản | Đặt `PAYOS_*` và đăng ký webhook khi triển khai |
 | Giao nhận tận nơi | Chạy ở chế độ thủ công (D43) khi đã nạp `config/delivery.yaml`; file đã có khu vực và phường (D51) nhưng còn `???` ở địa chỉ cửa hàng nên chưa bật. Không tích hợp hãng vận chuyển (D44). Khiếu nại sau khi nhận (D47), mất/hỏng theo món, cước thực tế và nhắc chiều về (D48) đã chạy | Điền cấu hình rồi chạy `cmd/policy -delivery` |
-| Ưu đãi thành viên | Form không cho tạo `MEMBER_DISCOUNT` vì cần phân khúc khách | Định nghĩa phân khúc |
 
 ## 4. Thanh toán trực tuyến
 
-Giao diện đã làm theo mô hình hosted checkout; nhà cung cấp cổng chưa được chọn. Trong `dev:mock`, trang của cổng được thay bằng `src/mocks/MockGateway.tsx`, không có ô nhập thẻ và không vào bản production.
+Hosted checkout qua **payOS** (QR chuyển khoản, D57). Trang của cổng là trang payOS; trong `dev:mock` được thay bằng `src/mocks/MockGateway.tsx`, không vào bản production.
 
-1. `GET /bookings/{id}` trả `payment_options`: các số tiền khách được trả online lúc này, do backend tính. Rỗng thì giao diện không hiện phần thanh toán.
-2. `POST /bookings/{id}/payment-sessions` nhận `purpose`, `channel`, `idempotency_key`, **không nhận số tiền**. Backend tính số tiền, tạo payment `PENDING` và trả `checkout_url`.
-3. Trình duyệt chuyển sang `checkout_url` (chỉ chấp nhận `http`, `https`). Khách trả tiền trên trang của cổng.
-4. Cổng đưa khách về `/payment/return?session={id}`. Trang này gọi `GET /payment-sessions/{id}` mỗi 2 giây đến khi hết `PENDING`, và bỏ qua mọi tham số kết quả trên URL.
-5. Kết quả thật đến qua webhook của cổng: verify chữ ký, chống replay, rồi `ApplyPaymentEvent` kiểm tra reference, số tiền, currency. Sau đó gọi `autoConfirm` như khi thu tại quầy.
+1. `GET /store/info`: `online_payment_available: true`, `payment_methods` thêm `GATEWAY`, `payment_channels: ["BANK_QR"]` khi server có `PAYOS_*`. Khi `false`, giao diện quay về hướng dẫn tại cửa hàng theo `payment_instructions`.
+2. `GET /bookings/{id}` trả `payment_options: [{ purpose, amount }]` chỉ cho **khách chủ đơn**, khi đơn `PENDING_CONFIRMATION` còn giữ, `CONFIRMED` hoặc `PREPARING`. `RESERVATION` là tiền giữ lịch còn thiếu (chỉ có khi nhỏ hơn toàn bộ), `FULL` là mọi khoản còn phải thu. Khoản đang chờ thanh toán được trừ ra, nên đang có link mở thì mảng có thể rỗng.
+3. `POST /bookings/{id}/payment-sessions` `{ purpose, channel, idempotency_key }`, **không nhận số tiền** (field lạ `400`). Chỉ khách chủ đơn (người khác `403`). Trả `201` với session: `{ id, booking_id, booking_code, purpose, channel, amount, status, checkout_url, expires_at }`. Cùng `idempotency_key`, hoặc cùng `purpose` khi link còn mở, trả lại session đó. Lỗi: `409 payments.gateway_unavailable` (tắt), `409 payments.not_payable_online` (trạng thái đơn), `409 rentals.hold_expired` (còn dưới 2 phút giữ), `409 payments.exceeds_outstanding` (không còn gì để trả cho `purpose` này), `409 payments.gateway_failed` (payOS lỗi, thử lại), `409 payments.session_starting` (yêu cầu song song đang tạo link, thử lại), `400` khi `channel` không có trong `payment_channels`.
+4. Trình duyệt chuyển sang `checkout_url` (chỉ chấp nhận `http`, `https`). Link hết hạn ở `expires_at`: sau `PAYMENT_SESSION_TTL` (15 phút) và không quá giờ hết giữ của đơn.
+5. payOS đưa khách về `/payment/return?session={id}` (kèm tham số riêng của payOS, bị bỏ qua). Trang này gọi `GET /payment-sessions/{id}` mỗi 2 giây đến khi hết `PENDING`. Khách chủ đơn hoặc người có `payment.read` đọc được; người khác `404`. `status`: `PENDING`, `SUCCEEDED`, `EXPIRED` (hết hạn, hủy hoặc tạo link lỗi), `FAILED`.
+6. Kết quả thật đến qua `POST /api/v1/webhooks/payments/payos` (không cần session; xác thực bằng chữ ký payOS; rate limit 300/phút/IP). Chữ ký sai `401 payments.invalid_signature`. Đơn không tồn tại, giao dịch không thành công, sai số tiền hoặc sai link đều trả `200` và không ghi gì. Đúng thì ghi khoản thu một lần và tự xác nhận đơn `AUTO` đủ tiền. Job đối soát mỗi phút hỏi payOS cho link webhook bỏ sót hoặc đã quá hạn.
 
-Trạng thái session dùng `PaymentStatus` hiện có. Khoản `PENDING` được tính vào số đã thu tạm để chống trả trùng, nên gọi lại với cùng `purpose` khi đang có session mở phải trả session đó.
-
-`GET /store/info` bật tính năng bằng `online_payment_available`, kèm `payment_channels` (`ATM_CARD`, `INTL_CARD`, `E_WALLET`, `BANK_QR`). Khi `false`, giao diện quay về hướng dẫn tại cửa hàng theo `payment_instructions`.
+Hoàn tiền không đi qua payOS (không có API hoàn): mọi khoản hoàn là chuyển khoản tay (D32).
 
 ## 5. Cách tính trên dashboard
 

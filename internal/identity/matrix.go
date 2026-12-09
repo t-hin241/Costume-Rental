@@ -26,9 +26,10 @@ var customerPermissions = []Permission{
 var adminOnly = []Permission{PermUserRoleManage, PermUserLock, PermPolicyManage, PermTaxManage}
 
 // approvals are money decisions front-line roles never hold, so whoever
-// records a refund, deduction or fee is not the one who approves, waives
-// or reverses it (decision D22: only finance and admin approve).
-var approvals = []Permission{PermRefundApprove, PermDeductionApprove, PermFeeApprove, PermFeeApproveHigh, PermFeeWaive, PermChargeReverse}
+// records a refund or fee is not the one who approves, waives or lowers it
+// (decision D22: only finance and admin approve). Security deposit deductions
+// only follow approved fees, so fee.approve guards them too (D58).
+var approvals = []Permission{PermRefundApprove, PermFeeApprove, PermFeeApproveHigh, PermFeeWaive}
 
 var frontLine = []Role{RoleRentalStaff, RoleInventoryManager}
 

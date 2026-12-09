@@ -164,6 +164,16 @@ func TestMatrixGuardrails(t *testing.T) {
 		{"unknown permission", func(m identity.PermissionMatrix) {
 			m[identity.RoleFinance] = append(m[identity.RoleFinance], "payment.steal")
 		}},
+		// Removed in D58: a matrix that still grants one is refused.
+		{"removed deduction approval", func(m identity.PermissionMatrix) {
+			m[identity.RoleFinance] = append(m[identity.RoleFinance], "deduction.approve")
+		}},
+		{"removed charge reversal", func(m identity.PermissionMatrix) {
+			m[identity.RoleRentalStaff] = append(m[identity.RoleRentalStaff], "charge.reverse")
+		}},
+		{"staff approving fees", func(m identity.PermissionMatrix) {
+			m[identity.RoleRentalStaff] = append(m[identity.RoleRentalStaff], identity.PermFeeApprove)
+		}},
 		{"unknown role", func(m identity.PermissionMatrix) { m["superuser"] = nil }},
 		{"duplicate", func(m identity.PermissionMatrix) {
 			m[identity.RoleFinance] = append(m[identity.RoleFinance], identity.PermPaymentRead)
