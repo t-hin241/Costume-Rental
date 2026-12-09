@@ -4,7 +4,7 @@ import type {
   BookingInput, BookingStatus, BookingSummary, Bucket, Campaign, CancellationPreview, Category, Condition, Dashboard, DeliveryFault, DeliveryStatus,
   DeliveryTask, FeeAssessment, FeeKind, FollowUp, LegMode,
   FreightRow, FulfillmentOptions, LoginResult, MFAEnrollment, Modification, ModificationInput, Money, OfferingDetail, OfferingKind, OfferingPage, OpsAlerts, OpsOverview, Page,
-  PaymentChannel, PaymentMethod, PaymentPurpose, PaymentSession, PermissionMatrix, PolicyDocument, Profile, ProfileReview, PublicPolicy, Quote, RentalPackage, RentalTerms, Role, ScheduleEvent, Session, StoreCalendar,
+  PaymentChannel, PaymentMethod, PaymentPurpose, PaymentSession, PermissionMatrix, PolicyDocument, Profile, ProfileReview, PublicPolicy, Quote, RentalPackage, RentalTerms, Role, ScheduleEvent, Session, StoreCalendar, StoreCalendarAdmin, ClosedDayBooking, StoreClosure,
   StoreInfo, SupportRequest, SupportTopic, User,
   CashFlow, ManualRevenueInput, Reconciliation, ReconciliationReport, ReportGroup, RevenueEntry, RevenueQuery, RevenueReportRow, RevenueYear,
   TaxProfile, TaxProfileInput, Transaction, TxnKind,
@@ -312,6 +312,13 @@ export const adminApi = {
     id ? api<RentalPackage>(`/admin/catalog/packages/${id}`, { method: 'PUT', body }) : api<RentalPackage>('/admin/catalog/packages', { method: 'POST', body }),
   policy: () => api<PolicyDocument>('/admin/policies/active'),
   publishPolicy: (body: { policy: PolicyDocument; reason: string }) => api<PolicyDocument>('/admin/policies', { method: 'POST', body }),
+  /** T11: the store calendar page; closures are added and removed here. */
+  storeCalendar: () => api<StoreCalendarAdmin>('/admin/store-calendar'),
+  addClosure: (recurring: boolean, body: StoreClosure) =>
+    api<{ closure: StoreClosure; affected_bookings: ClosedDayBooking[] }>(
+      recurring ? '/admin/store-calendar/recurring-closures' : '/admin/store-calendar/closures', { method: 'POST', body }),
+  removeClosure: (recurring: boolean, date: string, reason: string) =>
+    api<void>(`/admin/store-calendar/${recurring ? 'recurring-closures' : 'closures'}/${encodeURIComponent(date)}`, { method: 'DELETE', body: { reason } }),
   campaigns: () => api<Campaign[]>('/admin/promotions'),
   saveCampaign: (id: string | null, body: Omit<Campaign, 'id' | 'used'>) =>
     id ? api<Campaign>(`/admin/promotions/${id}`, { method: 'PUT', body }) : api<Campaign>('/admin/promotions', { method: 'POST', body }),

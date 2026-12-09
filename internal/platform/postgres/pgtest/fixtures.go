@@ -123,7 +123,8 @@ func SeedConfig(ctx context.Context, p *pgxpool.Pool) error {
 			return err
 		}
 		closed, _ := businesstime.ParseDate("2026-11-20")
-		return rentalspg.AddClosure(ctx, tx, closed, "fixture holiday")
+		_, err := rentalspg.AddClosure(ctx, tx, closed, "fixture holiday")
+		return err
 	})
 }
 

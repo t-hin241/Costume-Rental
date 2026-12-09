@@ -35,6 +35,7 @@ const AdminUsers = lazy(() => import('./features/admin/Users'));
 const AdminPermissions = lazy(() => import('./features/admin/Permissions'));
 const AdminAudit = lazy(() => import('./features/admin/Audit'));
 const AdminPolicies = lazy(() => import('./features/admin/Policies'));
+const AdminStoreCalendar = lazy(() => import('./features/admin/StoreCalendar'));
 const AdminPromotions = lazy(() => import('./features/admin/Promotions'));
 const AdminDataRetention = lazy(() => import('./features/admin/DataRetention'));
 const AdminRevenue = lazy(() => import('./features/admin/Revenue'));
@@ -120,6 +121,7 @@ export function App() {
                     <Route path="admin/permissions" element={<RequirePermission anyOf={['policy.manage']}><AdminPermissions /></RequirePermission>} />
                     <Route path="admin/audit" element={<RequirePermission anyOf={['audit.read']}><AdminAudit /></RequirePermission>} />
                     <Route path="admin/policies" element={<RequirePermission anyOf={['policy.manage']}><AdminPolicies /></RequirePermission>} />
+                    <Route path="admin/store-calendar" element={<RequirePermission anyOf={['policy.manage']}><AdminStoreCalendar /></RequirePermission>} />
                     <Route path="admin/promotions" element={<RequirePermission anyOf={['promotion.manage']}><AdminPromotions /></RequirePermission>} />
                   </Route>
                 </Routes>

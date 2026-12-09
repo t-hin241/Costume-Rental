@@ -1,7 +1,7 @@
 import type {
   AdminBundle, AdminItem, AdminUser, Asset, AssetAction, AssetHistoryEntry, AssetStatus, AuditEvent, BookingAction, BookingDetail, BookingItem, ClosureRequest, ContactNote, RentalTerms, ItemAction,
   BookingLine, BookingStatus, BookingSummary, BookingTransition, Campaign, Category, Condition, FeeAssessment, FinanceRefund, Image, LegMode,
-  Modification, ModificationAction, Money, OfferingCard, OfferingDetail, PaymentMethod, PaymentOption, PaymentSession, PaymentState, PermissionMatrix, PolicyDocument, RentalPackage, Role, StoreInfo, SupportRequest, Bucket, Variant,
+  Modification, ModificationAction, Money, OfferingCard, OfferingDetail, PaymentMethod, PaymentOption, PaymentSession, PaymentState, PermissionMatrix, PolicyDocument, RentalPackage, Role, StoreClosure, StoreInfo, SupportRequest, Bucket, Variant,
 } from '../lib/api/types';
 import { businessToday } from '../lib/format';
 import { art } from './art';
@@ -93,6 +93,9 @@ export interface MockPaymentSession extends PaymentSession {
 export interface MockDb {
   /** Rental terms published in this session (D50); none at first. */
   terms?: RentalTerms;
+  /** T11: store closures added on the calendar page in this session; MM-DD for yearly ones. */
+  storeClosures?: StoreClosure[];
+  recurringClosures?: StoreClosure[];
   /** Closure requests by user id (D50). */
   closures?: Record<string, ClosureRequest>;
   users: MockUser[];

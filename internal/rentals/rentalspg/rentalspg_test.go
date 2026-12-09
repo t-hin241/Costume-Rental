@@ -21,7 +21,7 @@ import (
 
 func TestMain(m *testing.M) { pgtest.Main(m, pgtest.SeedConfig) }
 
-func TestRecurringClosuresLoadAndReplace(t *testing.T) {
+func TestRecurringClosuresAddRemoveAndLoad(t *testing.T) {
 	ctx := context.Background()
 	p := pgtest.Pool(t)
 	loc, _ := businesstime.LoadLocation()
@@ -37,11 +37,19 @@ func TestRecurringClosuresLoadAndReplace(t *testing.T) {
 		}
 		return rentalspg.RecurringClosure{Date: d, Reason: "fixture"}
 	}
-	if err := rentalspg.ReplaceRecurringClosures(ctx, tx, []rentalspg.RecurringClosure{closure("01-01"), closure("12-25")}); err != nil {
-		t.Fatal(err)
+	for _, c := range []rentalspg.RecurringClosure{closure("01-01"), closure("12-25"), closure("12-25")} {
+		if _, err := rentalspg.AddRecurringClosure(ctx, tx, c); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := rentalspg.ReplaceRecurringClosures(ctx, tx, []rentalspg.RecurringClosure{closure("12-25")}); err != nil {
-		t.Fatal(err)
+	if added, err := rentalspg.AddRecurringClosure(ctx, tx, closure("12-25")); err != nil || added {
+		t.Fatalf("adding a closed day again: added %v, err %v", added, err)
+	}
+	if removed, err := rentalspg.RemoveRecurringClosure(ctx, tx, closure("01-01").Date); err != nil || !removed {
+		t.Fatalf("remove 01-01: removed %v, err %v", removed, err)
+	}
+	if removed, err := rentalspg.RemoveRecurringClosure(ctx, tx, closure("01-01").Date); err != nil || removed {
+		t.Fatalf("remove 01-01 again: removed %v, err %v", removed, err)
 	}
 	cal, err := rentalspg.LoadCalendar(ctx, tx, loc)
 	if err != nil {
@@ -53,7 +61,7 @@ func TestRecurringClosuresLoadAndReplace(t *testing.T) {
 		}
 	}
 	if _, err := cal.ResolveSchedule(pgtest.Date(t, "2027-01-01"), "morning", 24*time.Hour); err != nil {
-		t.Errorf("a replaced closure must stop applying: %v", err)
+		t.Errorf("a removed closure must stop applying: %v", err)
 	}
 	if _, err := p.Exec(ctx, `INSERT INTO store_recurring_closures (month, day) VALUES (2, 30)`); err == nil {
 		t.Error("the database must refuse 02-30")
