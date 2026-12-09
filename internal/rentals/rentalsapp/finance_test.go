@@ -1337,8 +1337,12 @@ func (n *notices) ComplaintDecided(_ context.Context, _ postgres.Querier, _ iden
 	return n.note(code, "complaint "+string(status))
 }
 
-func (n *notices) ShopNewBooking(_ context.Context, _ postgres.Querier, code string) error {
-	return n.note(code, "shop new booking")
+func (n *notices) BookingPlaced(_ context.Context, _ postgres.Querier, _ identity.UserID, code string, mode rentals.ConfirmMode, due money.Money, _ time.Time) error {
+	return n.note(code, fmt.Sprintf("placed %s %d", mode, due.Amount()))
+}
+
+func (n *notices) ShopNewBooking(_ context.Context, _ postgres.Querier, code string, mode rentals.ConfirmMode, due money.Money, _ time.Time) error {
+	return n.note(code, fmt.Sprintf("shop new booking %s %d", mode, due.Amount()))
 }
 
 func (n *notices) ShopNewComplaint(_ context.Context, _ postgres.Querier, code string, kind rentals.ComplaintKind) error {
