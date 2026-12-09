@@ -102,11 +102,13 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	queue, err := notifications.NewQueue(smtpSender, notifications.DefaultQueueConfig())
+	// Emails are stored with the change they report and sent by the
+	// dispatcher (T06); they survive a restart.
+	outbox, err := notifications.NewOutbox(secrets)
 	if err != nil {
 		return err
 	}
-	mailer, err := notifications.NewAccountMail(queue, baseURL, shopName, dev)
+	mailer, err := notifications.NewAccountMail(outbox, baseURL, shopName, dev)
 	if err != nil {
 		return err
 	}
@@ -130,8 +132,8 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	bookingMail, err := notifications.NewBookingMail(queue, shopName, func(ctx context.Context, id identity.UserID) (string, error) {
-		people, err := identitypg.Contacts(ctx, pool, []identity.UserID{id})
+	bookingMail, err := notifications.NewBookingMail(outbox, shopName, store.Email, func(ctx context.Context, q postgres.Querier, id identity.UserID) (string, error) {
+		people, err := identitypg.Contacts(ctx, q, []identity.UserID{id})
 		if err != nil {
 			return "", err
 		}
@@ -178,6 +180,12 @@ func run(ctx context.Context) error {
 	go expireHolds(ctx, rentalSvc)
 	go purgeSupport(ctx, httpCfg.Services.Retention)
 	go recognizeRevenue(ctx, httpCfg.Services.Tax)
+	dispatcher, err := notifications.NewDispatcher(pool, secrets, smtpSender, notifications.DefaultDispatchConfig())
+	if err != nil {
+		return err
+	}
+	go dispatcher.Run(ctx)
+	go sendReminders(ctx, rentalSvc)
 
 	srv := &http.Server{
 		Addr: addr, Handler: handler,
@@ -200,11 +208,27 @@ func run(ctx context.Context) error {
 	if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
-	// Requests are done; send what they queued.
-	if err := queue.Close(shutdownCtx); err != nil {
-		slog.Error("email queue not drained", "error", err)
-	}
+	// Emails still waiting stay in the outbox and go out after the restart.
 	return nil
+}
+
+// sendReminders stores the reminder emails due (decision D49) every five
+// minutes; each reminder is stored once whatever the number of runs.
+func sendReminders(ctx context.Context, rentals *rentalsapp.Service) {
+	t := time.NewTicker(5 * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			passCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			if n, err := rentals.SendReminders(passCtx); err != nil {
+				slog.Error("booking reminders failed", "bookings", n, "error", err)
+			}
+			cancel()
+		}
+	}
 }
 
 // expireHolds releases the holds that ran out, once a minute. Each pass is

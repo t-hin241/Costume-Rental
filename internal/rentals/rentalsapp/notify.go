@@ -2,25 +2,40 @@ package rentalsapp
 
 import (
 	"context"
-	"log/slog"
 	"slices"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"webee_rentor/internal/identity"
 	"webee_rentor/internal/inventory"
 	"webee_rentor/internal/money"
+	"webee_rentor/internal/platform/postgres"
 	"webee_rentor/internal/rentals"
+	"webee_rentor/internal/rentals/rentalspg"
 )
 
-// Notifier tells a customer what happened to their booking. deadline is set
-// when the customer has to act before it (a missing item's verification
-// window).
+// Notifier writes the emails about bookings into the caller's transaction q
+// (notifications.BookingMail): a rollback leaves none, a commit exactly one
+// each, and a dispatcher sends them afterwards (T06, D49). An error fails the
+// business change, so nothing happens without its email.
 type Notifier interface {
-	BookingChanged(ctx context.Context, customer identity.UserID, code string, action rentals.Action, deadline time.Time) error
+	// BookingChanged tells the customer about a booking event. deadline is
+	// set when the customer has to act before it (a missing item's
+	// verification window) or for a new pickup time.
+	BookingChanged(ctx context.Context, q postgres.Querier, customer identity.UserID, code string, action rentals.Action, deadline time.Time) error
 	// ModificationChanged tells the customer about a change request of their
 	// booking. For a quote, due is what is left to pay and deadline is when
 	// the hold ends.
-	ModificationChanged(ctx context.Context, customer identity.UserID, code string, status rentals.ModificationStatus, due money.Money, deadline time.Time) error
+	ModificationChanged(ctx context.Context, q postgres.Querier, customer identity.UserID, code string, status rentals.ModificationStatus, due money.Money, deadline time.Time) error
+	// Remind writes a reminder at most once per reminder key.
+	Remind(ctx context.Context, q postgres.Querier, customer identity.UserID, code string, r rentals.Reminder) error
+	RefundPaid(ctx context.Context, q postgres.Querier, customer identity.UserID, code string, amount money.Money) error
+	FeeApproved(ctx context.Context, q postgres.Querier, customer identity.UserID, code string, kind rentals.FeeKind, amount money.Money) error
+	ComplaintDecided(ctx context.Context, q postgres.Querier, customer identity.UserID, code string, status rentals.ComplaintStatus) error
+	// ShopNewBooking and ShopNewComplaint tell the shop what staff must act on.
+	ShopNewBooking(ctx context.Context, q postgres.Querier, code string) error
+	ShopNewComplaint(ctx context.Context, q postgres.Querier, code string, kind rentals.ComplaintKind) error
 }
 
 // customerActions are the transitions a customer hears about. A reschedule
@@ -30,11 +45,11 @@ var customerActions = []rentals.Action{
 	rentals.ActionReschedule,
 }
 
-// tell runs after the transaction committed. A failed notification is logged
-// and changes nothing: the booking and its money already stand.
-func (s *Service) tell(ctx context.Context, b *rentals.Booking, ts []rentals.Transition) {
-	if s.notify == nil {
-		return
+// tell writes the customer's emails for the recorded transitions, in the
+// same transaction q.
+func (s *Service) tell(ctx context.Context, q postgres.Querier, b *rentals.Booking, ts []rentals.Transition) error {
+	if s.notify == nil || b == nil {
+		return nil
 	}
 	for _, t := range ts {
 		if !slices.Contains(customerActions, t.Action) {
@@ -50,31 +65,73 @@ func (s *Service) tell(ctx context.Context, b *rentals.Booking, ts []rentals.Tra
 			}
 			deadline = b.Schedule.PickupAt
 		}
-		if err := s.notify.BookingChanged(ctx, b.CustomerID, b.Code, t.Action, deadline); err != nil {
-			slog.ErrorContext(ctx, "booking notification failed", "booking_id", b.ID, "action", t.Action, "error", err)
+		if err := s.notify.BookingChanged(ctx, q, b.CustomerID, b.Code, t.Action, deadline); err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
-// tellModification runs after the transaction that changed m committed. A
-// quote the customer made themself is on their screen already; a withdrawn
-// change was their own doing or comes with the booking's own email.
-func (s *Service) tellModification(ctx context.Context, b *rentals.Booking, m *rentals.Modification) {
+// tellModification writes the customer's email about a change request in
+// the transaction that changed it. A quote the customer made themself is on
+// their screen already; a withdrawn change was their own doing or comes with
+// the booking's own email.
+func (s *Service) tellModification(ctx context.Context, q postgres.Querier, b *rentals.Booking, m *rentals.Modification) error {
 	if s.notify == nil || b == nil || m == nil {
-		return
+		return nil
 	}
 	var deadline time.Time
 	switch m.Status {
 	case rentals.ModQuoted, rentals.ModAwaitingPayment:
 		if m.SelfService {
-			return
+			return nil
 		}
 		deadline = *m.HoldExpiresAt
 	case rentals.ModConfirmed, rentals.ModRejected, rentals.ModExpired:
 	default:
-		return
+		return nil
 	}
-	if err := s.notify.ModificationChanged(ctx, b.CustomerID, b.Code, m.Status, m.RequiredPayment, deadline); err != nil {
-		slog.ErrorContext(ctx, "modification notification failed", "booking_id", b.ID, "modification_id", m.ID, "status", m.Status, "error", err)
+	return s.notify.ModificationChanged(ctx, q, b.CustomerID, b.Code, m.Status, m.RequiredPayment, deadline)
+}
+
+// notifyWith runs fn when a notifier is set.
+func (s *Service) notifyWith(fn func(Notifier) error) error {
+	if s.notify == nil {
+		return nil
 	}
+	return fn(s.notify)
+}
+
+// maxReminderScan bounds one reminder run.
+const maxReminderScan = 500
+
+// SendReminders stores the reminders due now (D49), one transaction per
+// booking. Each reminder has its own key, so running again, or on two
+// servers at once, stores nothing twice. It returns how many bookings were
+// looked at.
+func (s *Service) SendReminders(ctx context.Context) (int, error) {
+	if s.notify == nil {
+		return 0, nil
+	}
+	now := s.now().UTC()
+	ids, err := rentalspg.ReminderCandidates(ctx, s.pool, now, rentals.PickupReminderLead, rentals.DueReminderLead, maxReminderScan)
+	if err != nil {
+		return 0, err
+	}
+	n, err := expireEach(ctx, ids, func(id rentals.BookingID) (bool, error) {
+		err := postgres.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+			b, _, err := rentalspg.LoadBooking(ctx, tx, id, false)
+			if err != nil {
+				return err
+			}
+			for _, r := range b.Reminders(now) {
+				if err := s.notify.Remind(ctx, tx, b.CustomerID, b.Code, r); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		return err == nil, err
+	})
+	return n, err
 }

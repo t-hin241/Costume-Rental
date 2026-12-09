@@ -52,6 +52,9 @@ type PlaceInput struct {
 	CouponCode string
 	// Address is required when a leg is by courier.
 	Address *AddressInput
+	// AcceptedTerms is the version of the rental terms the customer ticked;
+	// required once terms are published (decision D50).
+	AcceptedTerms string
 }
 
 // AddressInput is the courier address the customer typed. The ward must be
@@ -129,6 +132,13 @@ func (s *Service) PlaceBooking(ctx context.Context, p identity.Principal, in Pla
 		if err != nil {
 			return err
 		}
+		terms, err := activeTerms(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := pl.Booking.AcceptTerms(terms.Version, in.AcceptedTerms, now); err != nil {
+			return err
+		}
 		if _, err := rentalspg.SaveBooking(ctx, tx, pl.Booking, 0, in.RequestKey, now); err != nil {
 			return err
 		}
@@ -157,6 +167,9 @@ func (s *Service) PlaceBooking(ctx context.Context, p identity.Principal, in Pla
 			return err
 		}
 		out = pl.Booking
+		if b := pl.Booking; b.Status == rentals.StatusPendingConfirmation && b.Policy.Confirmation.Mode == rentals.ConfirmByStaff {
+			return s.notifyWith(func(n Notifier) error { return n.ShopNewBooking(ctx, tx, b.Code) })
+		}
 		return nil
 	})
 	if err != nil {

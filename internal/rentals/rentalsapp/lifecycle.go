@@ -73,8 +73,6 @@ func (s *Service) ExpireHolds(ctx context.Context, limit int) (int, error) {
 	}
 	return expireEach(ctx, due, func(id rentals.BookingID) (bool, error) {
 		changed := false
-		var expired *rentals.Booking
-		var done []rentals.Transition
 		err := postgres.InTx(ctx, s.pool, func(tx pgx.Tx) error {
 			changed = false
 			b, v, err := rentalspg.LoadBooking(ctx, tx, id, true)
@@ -104,12 +102,13 @@ func (s *Service) ExpireHolds(ctx context.Context, limit int) (int, error) {
 			if _, err := taxapp.SyncBooking(ctx, tx, b, now); err != nil {
 				return err
 			}
-			changed, expired, done = true, b, append([]rentals.Transition{t}, ts...)
-			return s.record(ctx, tx, done...)
+			done := append([]rentals.Transition{t}, ts...)
+			if err := s.record(ctx, tx, done...); err != nil {
+				return err
+			}
+			changed = true
+			return s.tell(ctx, tx, b, done)
 		})
-		if err == nil && changed {
-			s.tell(ctx, expired, done)
-		}
 		return changed, err
 	})
 }

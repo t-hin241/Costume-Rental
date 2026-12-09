@@ -15,6 +15,7 @@ const tiles: { key: keyof OpsCounters; label: string; to: string; style?: 'alert
   { key: 'inspections_open', label: 'Cần kiểm tra', to: '/ops/bookings?status=RETURN_INSPECTION' },
   { key: 'overdue', label: 'Trả trễ', to: '/ops/alerts', style: 'alert' },
   { key: 'conflicts', label: 'Đơn bị ảnh hưởng', to: '/ops/alerts', style: 'warn' },
+  { key: 'returns_to_book', label: 'Cần đặt vận đơn lấy hàng', to: '/ops/deliveries?to_book=1', style: 'warn' },
   { key: 'assets_blocked', label: 'Tài sản chưa sẵn sàng', to: '/ops/assets' },
 ];
 

@@ -43,7 +43,7 @@ func (s *Server) opsOverview(w http.ResponseWriter, r *http.Request, p identity.
 		"counters": map[string]int{
 			"pending_confirmation": o.Counts.PendingConfirmation, "to_prepare": o.Counts.ToPrepare, "handovers_today": o.Counts.HandoversToday,
 			"returns_today": o.Counts.ReturnsToday, "inspections_open": o.Counts.InspectionsOpen, "overdue": o.Overdue, "conflicts": o.Conflicts,
-			"assets_blocked": o.Counts.AssetsBlocked,
+			"assets_blocked": o.Counts.AssetsBlocked, "returns_to_book": o.ReturnsToBook,
 		},
 		"queue": mapped(o.Queue, summaryOf),
 	})

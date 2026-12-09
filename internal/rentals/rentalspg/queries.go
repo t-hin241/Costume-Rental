@@ -246,3 +246,22 @@ func Statuses(ctx context.Context, q postgres.Querier) (map[rentals.BookingID]re
 	}
 	return out, rows.Err()
 }
+
+// ReminderCandidates lists bookings that may be due a reminder now (T06,
+// D49): confirmed or in preparation with pickup within pickupLead, or rented
+// with due time within dueLead (overdue ones included). The domain decides
+// what, if anything, to send.
+func ReminderCandidates(ctx context.Context, q postgres.Querier, now time.Time, pickupLead, dueLead time.Duration, limit int) ([]rentals.BookingID, error) {
+	rows, err := q.Query(ctx, `SELECT id FROM bookings
+		WHERE (status IN ('CONFIRMED', 'PREPARING') AND pickup_at > $1 AND pickup_at <= $2)
+			OR (status = 'RENTED' AND due_at <= $3)
+		ORDER BY id LIMIT $4`, now.UTC(), now.UTC().Add(pickupLead), now.UTC().Add(dueLead), limit)
+	if err != nil {
+		return nil, fmt.Errorf("reminder candidates: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[rentals.BookingID])
+	if err != nil {
+		return nil, fmt.Errorf("reminder candidates: %w", err)
+	}
+	return ids, nil
+}

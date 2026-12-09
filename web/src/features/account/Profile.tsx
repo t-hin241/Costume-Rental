@@ -4,15 +4,19 @@ import { QueryState, useAction } from '../../components/feedback';
 import { Button, Card, Field, FormError, Input, PageHeader, Skeleton, fieldError } from '../../components/ui';
 import { accountApi } from '../../lib/api/endpoints';
 import type { Profile as ProfileData } from '../../lib/api/types';
+import { PersonalData } from './PersonalData';
 
 export default function Profile() {
   const profile = useQuery({ queryKey: ['profile'], queryFn: accountApi.profile });
   return (
     <>
       <PageHeader title="Hồ sơ" subtitle="Thông tin dùng để liên hệ khi bàn giao và hỗ trợ đơn thuê." />
-      <QueryState query={profile} skeleton={<Skeleton height={240} />}>
-        {(p) => <ProfileForm profile={p} />}
-      </QueryState>
+      <div className="stack">
+        <QueryState query={profile} skeleton={<Skeleton height={240} />}>
+          {(p) => <ProfileForm profile={p} />}
+        </QueryState>
+        <PersonalData />
+      </div>
     </>
   );
 }

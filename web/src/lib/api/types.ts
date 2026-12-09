@@ -28,7 +28,8 @@ export interface MFAEnrollment {
   otpauth_uri: string;
 }
 
-export type UserStatus = 'ACTIVE' | 'LOCKED';
+/** CLOSED: closed at the customer's request (D50); it can never sign in again. */
+export type UserStatus = 'ACTIVE' | 'LOCKED' | 'CLOSED';
 
 export interface User {
   id: string;
@@ -179,7 +180,9 @@ export type DeliveryStatus =
   | 'LOST' | 'DAMAGED' | 'MANUAL_REVIEW' | 'CLOSED_UNFULFILLED';
 export type DeliveryFault = 'UNKNOWN' | 'CUSTOMER' | 'STORE' | 'CARRIER';
 export type FollowUp = 'NEW_SHIPMENT' | 'AT_STORE' | 'END_BOOKING';
-export type DeliveryAction = 'RECORD_SHIPMENT' | 'MARK_READY' | 'RECORD_EVENT' | 'CLASSIFY_ATTEMPT' | 'CLOSE' | 'RECEIVE' | 'CONFIRM_CANCELLED';
+export type DeliveryAction = 'RECORD_SHIPMENT' | 'MARK_READY' | 'RECORD_EVENT' | 'CLASSIFY_ATTEMPT' | 'CLOSE' | 'RECEIVE' | 'CONFIRM_CANCELLED'
+  /** T05: items the carrier lost or damaged, and the carrier's final fee. */
+  | 'RECORD_ITEMS' | 'RECORD_FINAL_FEE';
 
 export interface DeliveryAttempt {
   id: string;
@@ -221,6 +224,30 @@ export interface DeliveryTask {
   awaiting_follow_up: boolean;
   /** Set on a free replacement (OUTBOUND) or collection (RETURN) for a delivery complaint. */
   complaint_id: string | null;
+  /** Staff only (T05): carrier fees, a pickup due to be booked now, and the items the parcel carries. */
+  carrier_fee_estimated: Money | null;
+  carrier_fee_final: Money | null;
+  to_book: boolean;
+  items: { asset_id: string; asset_code: string; lost: boolean; damaged: boolean }[];
+}
+
+/** One shipment with a final carrier fee (T05, D48). */
+export interface FreightRow {
+  task_id: string;
+  booking_id: string;
+  booking_code: string;
+  direction: DeliveryDirection;
+  complaint_id: string | null;
+  shipment_code: string | null;
+  window_from: string;
+  customer_fee: Money;
+  estimated: Money | null;
+  final: Money;
+  /** Final less estimate; zero without an estimate. */
+  variance: Money;
+  within_tolerance: boolean;
+  /** What the store bears: final less what the customer paid. */
+  store_cost: Money;
 }
 
 export interface BookingLineInput {
@@ -247,6 +274,39 @@ export interface BookingInput {
   lines: BookingLineInput[];
   address?: DeliveryAddress;
   coupon_code?: string;
+  /** The rental terms version the customer ticked; required once terms are published (D50). */
+  accepted_terms?: string;
+}
+
+/** The rental terms in force (D50); the text comes from the shop. */
+export interface RentalTerms {
+  version: string;
+  title: string;
+  body: string;
+}
+
+export type ClosureStatus = 'REQUESTED' | 'CANCELLED' | 'COMPLETED' | 'REJECTED';
+
+export interface ClosureRequest {
+  id: string;
+  status: ClosureStatus;
+  requested_at: string;
+  decided_at: string | null;
+  /** The admin's reason when rejected or completed. */
+  note: string;
+}
+
+/** The customer's latest closure request and what would block a new one now. */
+export interface ClosureState {
+  request: ClosureRequest | null;
+  blockers: RetentionBlocker[];
+}
+
+export interface ClosureReview extends ClosureRequest {
+  user_id: string;
+  email: string;
+  full_name: string;
+  blockers: RetentionBlocker[];
 }
 
 export interface Shortage {
@@ -645,6 +705,9 @@ export interface BookingDetail extends BookingSummary {
   contact_notes: ContactNote[];
   /** Delivery complaints, oldest first. */
   complaints: Complaint[];
+  /** The rental terms accepted when booking (D50); null when none were published. */
+  terms_version: string | null;
+  terms_accepted_at: string | null;
 }
 
 export type ModificationStatus = 'REQUESTED' | 'QUOTED' | 'AWAITING_PAYMENT' | 'CONFIRMED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED';
@@ -738,6 +801,8 @@ export interface OpsCounters {
   inspections_open: number;
   overdue: number;
   conflicts: number;
+  /** Courier pickups due to be booked with the carrier now (T05). */
+  returns_to_book: number;
   assets_blocked: number;
 }
 

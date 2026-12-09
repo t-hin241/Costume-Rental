@@ -39,9 +39,10 @@ const insertBooking = `
 				open_modification_id, confirmed_modification_ids, self_service_size_changes,
 				created_at, hold_expires_at, confirmed_at, preparation_started_at, handed_over_at, returned_at,
 				inspection_completed_at, completed_at, cancelled_at, expired_at, cancel_reason, cancel_note,
-				updated_at, earliest_pickup_at, version)
+				updated_at, earliest_pickup_at, version, terms_version, terms_accepted_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
-				$21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, 1)`
+				$21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, 1,
+				nullif($41, ''), $42)`
 
 // SaveBooking inserts (version 0) or updates the booking and its children,
 // returning the new version. requestKey is only used on insert.
@@ -75,7 +76,7 @@ func SaveBooking(ctx context.Context, q postgres.Querier, b *rentals.Booking, v 
 			openMod, modIDs(b.Modifications), b.SelfServiceSizeChanges,
 			b.CreatedAt, b.HoldExpiresAt, b.ConfirmedAt, b.PreparationStartedAt, b.HandedOverAt, b.ReturnedAt,
 			b.InspectionCompletedAt, b.CompletedAt, b.CancelledAt, b.ExpiredAt, cancelReason, b.CancelNote,
-			now.UTC(), b.EarliestPickupAt)
+			now.UTC(), b.EarliestPickupAt, b.TermsVersion, b.TermsAcceptedAt)
 		if postgres.IsUniqueViolation(err, requestKeyIndex) {
 			return 0, fmt.Errorf("booking request key: %w", postgres.ErrDuplicate)
 		}
@@ -259,7 +260,8 @@ func LoadBooking(ctx context.Context, q postgres.Querier, id rentals.BookingID, 
 		policy, fulfillment, discounts, manual_adjustments, service_credits,
 		coalesce(open_modification_id, ''), confirmed_modification_ids, self_service_size_changes,
 		created_at, hold_expires_at, confirmed_at, preparation_started_at, handed_over_at, returned_at,
-		inspection_completed_at, completed_at, cancelled_at, expired_at, coalesce(cancel_reason, ''), cancel_note, version
+		inspection_completed_at, completed_at, cancelled_at, expired_at, coalesce(cancel_reason, ''), cancel_note, version,
+		coalesce(terms_version, ''), terms_accepted_at
 		FROM bookings WHERE id = $1`
 	if lock {
 		query += ` FOR UPDATE`
@@ -275,7 +277,8 @@ func LoadBooking(ctx context.Context, q postgres.Querier, id rentals.BookingID, 
 		&policy, &fulfillment, &discounts, &manual, &credits,
 		&b.OpenModification, &mods, &b.SelfServiceSizeChanges,
 		&b.CreatedAt, &b.HoldExpiresAt, &b.ConfirmedAt, &b.PreparationStartedAt, &b.HandedOverAt, &b.ReturnedAt,
-		&b.InspectionCompletedAt, &b.CompletedAt, &b.CancelledAt, &b.ExpiredAt, &b.CancelReason, &b.CancelNote, &v)
+		&b.InspectionCompletedAt, &b.CompletedAt, &b.CancelledAt, &b.ExpiredAt, &b.CancelReason, &b.CancelNote, &v,
+		&b.TermsVersion, &b.TermsAcceptedAt)
 	if err != nil {
 		return nil, 0, postgres.NotFound(err, fmt.Sprintf("booking %s", id))
 	}
@@ -284,7 +287,7 @@ func LoadBooking(ctx context.Context, q postgres.Querier, id rentals.BookingID, 
 	b.EarliestPickupAt = b.EarliestPickupAt.UTC()
 	b.CreatedAt, b.HoldExpiresAt = b.CreatedAt.UTC(), b.HoldExpiresAt.UTC()
 	for _, p := range []**time.Time{&b.ConfirmedAt, &b.PreparationStartedAt, &b.HandedOverAt, &b.ReturnedAt,
-		&b.InspectionCompletedAt, &b.CompletedAt, &b.CancelledAt, &b.ExpiredAt} {
+		&b.InspectionCompletedAt, &b.CompletedAt, &b.CancelledAt, &b.ExpiredAt, &b.TermsAcceptedAt} {
 		*p = postgres.UTCPtr(*p)
 	}
 	amounts := []struct {

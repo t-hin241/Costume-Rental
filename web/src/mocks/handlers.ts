@@ -1,6 +1,6 @@
 import { http, HttpResponse, type HttpHandler } from 'msw';
 import type {
-  AssetAction, AssetStatus, Availability, BookingInput, BookingLineInput, ChangeKind, ModificationInput, ManualRevenueInput, Reconciliation, RevenueCategory, RevenueEntry, TaxProfile, TaxProfileInput, Transaction, TxnKind, BookingItem, BookingLine, CalendarDay, Condition, Dashboard, FeeKind, OfferingCard, Page, PaymentChannel, PaymentPurpose, PaymentSession, PublicPolicy, Quote, Role, Session, ChargeKind, ConflictAlert, ContactNote, ContactOutcome,
+  AssetAction, AssetStatus, Availability, BookingInput, BookingLineInput, ChangeKind, ModificationInput, ManualRevenueInput, Reconciliation, RevenueCategory, RevenueEntry, TaxProfile, TaxProfileInput, Transaction, TxnKind, BookingItem, BookingLine, CalendarDay, Condition, Dashboard, FeeKind, OfferingCard, Page, PaymentChannel, PaymentPurpose, PaymentSession, PublicPolicy, Quote, Role, Session, ChargeKind, ClosureRequest, ConflictAlert, ContactNote, ContactOutcome, RentalTerms,
 } from '../lib/api/types';
 import { addBusinessDays, businessToday } from '../lib/format';
 import {
@@ -609,13 +609,49 @@ export const handlers: HttpHandler[] = [
     return json({ timezone: 'Asia/Ho_Chi_Minh', min_date: addBusinessDays(today, 2), max_date: addBusinessDays(today, 90), days });
   }),
   get('/policies/public', () => json(publicPolicy())),
+  get('/policies/terms', () => json({ terms: db.terms ?? null })),
+  post('/admin/terms', async ({ request }) => {
+    const { user } = requirePerm('policy.manage');
+    const body = await request.json() as RentalTerms & { reason: string };
+    if (!body.version?.trim() || !body.title?.trim() || !body.body?.trim() || !body.reason?.trim()) throw new Refused(400, 'validation_failed');
+    db.terms = { version: body.version.trim(), title: body.title, body: body.body };
+    audit(user.full_name, 'terms.published', 'rental_terms', db.terms.version, body.reason);
+    return json(db.terms, 201);
+  }),
+  get('/me/account-closure', () => {
+    const { user } = requireUser();
+    const open = db.bookings.some((b) => b.customer_id === user.id && !['COMPLETED', 'CANCELLED', 'EXPIRED'].includes(b.status));
+    return json({ request: db.closures?.[user.id] ?? null, blockers: open ? ['OPEN_BOOKING'] : [] });
+  }),
+  post('/me/account-closure', () => {
+    const { user } = requireUser();
+    if (db.bookings.some((b) => b.customer_id === user.id && !['COMPLETED', 'CANCELLED', 'EXPIRED'].includes(b.status))) {
+      throw new Refused(409, 'retention.closure_blocked');
+    }
+    if (db.closures?.[user.id]?.status === 'REQUESTED') throw new Refused(409, 'retention.closure_open');
+    const request: ClosureRequest = { id: `cl-${Date.now()}`, status: 'REQUESTED', requested_at: new Date().toISOString(), decided_at: null, note: '' };
+    db.closures = { ...(db.closures ?? {}), [user.id]: request };
+    return json(request, 201);
+  }),
+  post('/me/account-closure/cancel', () => {
+    const { user } = requireUser();
+    const request = db.closures?.[user.id];
+    if (!request || request.status !== 'REQUESTED') throw new Refused(404, 'storage.not_found');
+    Object.assign(request, { status: 'CANCELLED', decided_at: new Date().toISOString(), note: 'withdrawn by the customer' });
+    return none();
+  }),
   post('/availability', async ({ request }) => json(checkAvailability(await request.json() as BookingInput))),
   post('/quotes', async ({ request }) => json(buildQuote(await request.json() as BookingInput))),
 
   // Bookings
   post('/bookings', async ({ request }) => {
     const ctx = requirePerm('booking.create_own');
-    const b = placeBooking(await request.json() as BookingInput, ctx.user.id);
+    const input = await request.json() as BookingInput;
+    // Decision D50: once terms are published the booking needs that version.
+    if (db.terms && !input.accepted_terms) throw new Refused(400, 'rentals.terms_not_accepted');
+    if (db.terms && input.accepted_terms !== db.terms.version) throw new Refused(409, 'rentals.terms_outdated');
+    const b = placeBooking(input, ctx.user.id);
+    if (db.terms) Object.assign(b, { terms_version: db.terms.version, terms_accepted_at: new Date().toISOString() });
     return json(detailOf(b, ctx.can, true), 201);
   }),
   get('/me/bookings', ({ request }) => {
@@ -965,6 +1001,7 @@ export const handlers: HttpHandler[] = [
         pending_confirmation: live.filter((b) => b.status === 'PENDING_CONFIRMATION').length, to_prepare: live.filter((b) => b.status === 'CONFIRMED').length,
         handovers_today: live.filter((b) => b.status === 'PREPARING' && on(b.pickup_at)).length, returns_today: live.filter((b) => b.status === 'RENTED' && on(b.due_at)).length,
         inspections_open: live.filter((b) => b.status === 'RETURN_INSPECTION').length, overdue: live.filter(isOverdue).length, conflicts: conflictsOf().length,
+        returns_to_book: 0, // the mock keeps no courier shipments
         assets_blocked: db.assets.filter((a) => !['READY', 'RENTED', 'RETIRED'].includes(a.status)).length,
       },
       queue: queue.map(summaryOf),
@@ -1212,6 +1249,11 @@ export const handlers: HttpHandler[] = [
         pending_refunds: sum(waiting), pending_payments: vnd(0), overpaid: vnd(0) },
     });
   }),
+  // The mock keeps no courier shipments, so no final carrier fees either.
+  get('/admin/finance/freight', () => {
+    requirePerm('payment.reconcile');
+    return json({ items: [], flagged: 0, store_cost: vnd(0) });
+  }),
   get('/admin/finance/reconciliation', ({ request }) => {
     requirePerm('revenue.read');
     const url = new URL(request.url);
@@ -1314,6 +1356,29 @@ export const handlers: HttpHandler[] = [
     requirePerm('customer.profile_erase');
     // The mock store has no accounts unused for 24 months.
     return json(paged([], new URL(request.url)));
+  }),
+  get('/admin/account-closures', () => {
+    requirePerm('customer.profile_erase');
+    const items = Object.entries(db.closures ?? {}).filter(([, c]) => c.status === 'REQUESTED').map(([userId, c]) => {
+      const u = db.users.find((x) => x.id === userId);
+      return { ...c, user_id: userId, email: u?.email ?? '', full_name: u?.full_name ?? '', blockers: [] };
+    });
+    return json({ items });
+  }),
+  post('/admin/account-closures/:id/:decision', async ({ params, request }) => {
+    const { user } = requirePerm('customer.profile_erase');
+    const { reason = '' } = await request.json() as { reason?: string };
+    if (!reason.trim()) throw new Refused(400, 'retention.reason_required');
+    const entry = Object.entries(db.closures ?? {}).find(([, c]) => c.id === params.id);
+    if (!entry) throw new Refused(404, 'storage.not_found');
+    const [userId, c] = entry;
+    if (c.status !== 'REQUESTED') throw new Refused(409, 'retention.closure_decided');
+    const complete = params.decision === 'complete';
+    Object.assign(c, { status: complete ? 'COMPLETED' : 'REJECTED', decided_at: new Date().toISOString(), note: reason.trim() });
+    const u = db.users.find((x) => x.id === userId);
+    if (complete && u) Object.assign(u, { status: 'CLOSED', full_name: '', phone: '' });
+    audit(user.full_name, complete ? 'customer.account_closed' : 'customer.closure_rejected', 'user', userId, reason.trim());
+    return none();
   }),
   post('/admin/users/:id/profile-erase', () => {
     requirePerm('customer.profile_erase');

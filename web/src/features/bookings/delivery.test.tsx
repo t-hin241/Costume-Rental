@@ -14,7 +14,7 @@ const base: DeliveryTask = {
   expected_at: null, picked_up_at: null, delivered_at: null, received_at: null, customer_fee: { amount: 30000, currency: 'VND' },
   address: { recipient_name: 'Khách Test', phone: '0911111111', line: '2 Đường B', ward_code: 'W1', ward_name: 'Phường Một' },
   attempts: [], gave_up_at: null, follow_up: null, closed_reason: '', replaces: null, replaced_by: null, failure_reason: '',
-  actions: ['RECORD_SHIPMENT'], can_collect_at_store: false, can_end_booking: false, awaiting_follow_up: false, complaint_id: null,
+  actions: ['RECORD_SHIPMENT'], can_collect_at_store: false, can_end_booking: false, awaiting_follow_up: false, complaint_id: null, carrier_fee_estimated: null, carrier_fee_final: null, to_book: false, items: [],
 };
 
 // jsdom has no modal dialogs.

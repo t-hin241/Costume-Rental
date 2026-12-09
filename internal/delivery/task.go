@@ -259,6 +259,13 @@ func (t *Task) require(allowed ...Status) error {
 	return nil
 }
 
+// ToBook reports whether a pickup is due to be booked with the carrier: a
+// RETURN task still SCHEDULED whose window ends within lead of now (T05).
+// Staff book it in the carrier's app; nothing is created automatically.
+func (t *Task) ToBook(now time.Time, lead time.Duration) bool {
+	return t.Direction == Return && t.Status == StatusScheduled && !now.Before(t.Window.End().Add(-lead))
+}
+
 // RequestCreation queues the return shipment for creation (SCHEDULED →
 // PENDING_CREATION), e.g. a configured time before the due date.
 func (t *Task) RequestCreation() error {

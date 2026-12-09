@@ -1,10 +1,10 @@
 import { api } from './client';
 import type {
-  AdminBundle, AdminItem, AdminUser, Asset, AssetAction, AssetHistoryEntry, AssetStatus, AuditEvent, Availability, BookingDetail, Complaint, ComplaintInput, ContactNote, ContactOutcome,
+  AdminBundle, AdminItem, AdminUser, Asset, AssetAction, AssetHistoryEntry, AssetStatus, AuditEvent, Availability, BookingDetail, ClosureRequest, ClosureReview, ClosureState, Complaint, ComplaintInput, ContactNote, ContactOutcome,
   BookingInput, BookingStatus, BookingSummary, Bucket, Campaign, CancellationPreview, Category, Condition, Dashboard, DeliveryFault, DeliveryStatus,
   DeliveryTask, FeeAssessment, FeeKind, FollowUp, LegMode,
-  FulfillmentOptions, LoginResult, MFAEnrollment, Modification, ModificationInput, Money, OfferingDetail, OfferingKind, OfferingPage, OpsAlerts, OpsOverview, Page,
-  PaymentChannel, PaymentMethod, PaymentPurpose, PaymentSession, PermissionMatrix, PolicyDocument, Profile, ProfileReview, PublicPolicy, Quote, RentalPackage, Role, ScheduleEvent, Session, StoreCalendar,
+  FreightRow, FulfillmentOptions, LoginResult, MFAEnrollment, Modification, ModificationInput, Money, OfferingDetail, OfferingKind, OfferingPage, OpsAlerts, OpsOverview, Page,
+  PaymentChannel, PaymentMethod, PaymentPurpose, PaymentSession, PermissionMatrix, PolicyDocument, Profile, ProfileReview, PublicPolicy, Quote, RentalPackage, RentalTerms, Role, ScheduleEvent, Session, StoreCalendar,
   StoreInfo, SupportRequest, SupportTopic, User,
   CashFlow, ManualRevenueInput, Reconciliation, ReconciliationReport, ReportGroup, RevenueEntry, RevenueQuery, RevenueReportRow, RevenueYear,
   TaxProfile, TaxProfileInput, Transaction, TxnKind,
@@ -71,6 +71,7 @@ export const storeApi = {
   calendar: (from: string, to: string, outbound: LegMode = 'STORE') => api<StoreCalendar>('/store/calendar', { query: { from, to, outbound } }),
   fulfillment: () => api<FulfillmentOptions>('/store/fulfillment-options'),
   policy: () => api<PublicPolicy>('/policies/public'),
+  terms: () => api<{ terms: RentalTerms | null }>('/policies/terms'),
 };
 
 export interface BookingQuery {
@@ -201,7 +202,11 @@ const task = (id: string) => `/delivery/tasks/${encodeURIComponent(id)}`;
 // carrier's app and record here what happens to it.
 export const deliveryApi = {
   ofBooking: (bookingId: string) => api<{ items: DeliveryTask[] }>(`${booking(bookingId)}/deliveries`),
-  board: (query: { open: boolean; page: number; page_size: number }) => api<Page<DeliveryTask>>('/delivery/tasks', { query: { ...query } }),
+  board: (query: { open: boolean; to_book?: boolean; page: number; page_size: number }) => api<Page<DeliveryTask>>('/delivery/tasks', { query: { ...query } }),
+  /** Items of the parcel the carrier lost or damaged (T05). */
+  recordItems: (id: string, body: { outcome: 'LOST' | 'DAMAGED'; asset_ids: string[]; reason: string }) =>
+    api<DeliveryTask>(`${task(id)}/items`, { method: 'POST', body }),
+  finalFee: (id: string, amount: Money) => api<DeliveryTask>(`${task(id)}/final-fee`, { method: 'POST', body: { amount } }),
   recordShipment: (id: string, shipment_code: string) => api<DeliveryTask>(`${task(id)}/shipment`, { method: 'POST', body: { shipment_code } }),
   markReady: (id: string) => api<DeliveryTask>(`${task(id)}/ready`, { method: 'POST' }),
   recordEvent: (id: string, body: DeliveryEventInput) => api<DeliveryTask>(`${task(id)}/events`, { method: 'POST', body }),
@@ -256,6 +261,11 @@ export const accountApi = {
   supportRequests: () => api<SupportRequest[]>('/me/support-requests'),
   createSupportRequest: (body: { topic: SupportTopic; subject: string; booking_code: string; message: string }) =>
     api<SupportRequest>('/me/support-requests', { method: 'POST', body }),
+  closure: () => api<ClosureState>('/me/account-closure'),
+  requestClosure: () => api<ClosureRequest>('/me/account-closure', { method: 'POST' }),
+  cancelClosure: () => api<void>('/me/account-closure/cancel', { method: 'POST' }),
+  /** A file download; the browser sends the session cookie. */
+  exportUrl: () => `${import.meta.env.VITE_API_BASE_URL ?? ''}/api/v1/me/data-export`,
 };
 
 export const supportApi = {
@@ -282,6 +292,12 @@ export const adminApi = {
     api<Page<ProfileReview>>('/admin/profile-retention', { query: { ...query } }),
   eraseProfile: (id: string, reason: string) =>
     api<void>(`/admin/users/${encodeURIComponent(id)}/profile-erase`, { method: 'POST', body: { reason } }),
+  closures: () => api<{ items: ClosureReview[] }>('/admin/account-closures'),
+  completeClosure: (id: string, reason: string) =>
+    api<void>(`/admin/account-closures/${encodeURIComponent(id)}/complete`, { method: 'POST', body: { reason } }),
+  rejectClosure: (id: string, reason: string) =>
+    api<void>(`/admin/account-closures/${encodeURIComponent(id)}/reject`, { method: 'POST', body: { reason } }),
+  publishTerms: (body: RentalTerms & { reason: string }) => api<RentalTerms>('/admin/terms', { method: 'POST', body }),
   audit: (query: AuditQuery) => api<Page<AuditEvent>>('/admin/audit-events', { query: { ...query } }),
   items: () => api<AdminItem[]>('/admin/catalog/items'),
   saveItem: (id: string | null, body: ItemInput) =>
@@ -321,6 +337,8 @@ export const revenueApi = {
   cashFlow: (query: { from: string; to: string }) => api<CashFlow>('/admin/finance/cash-flow', { query: { ...query } }),
   reconciliation: (query: { from: string; to: string }) =>
     api<ReconciliationReport>('/admin/finance/reconciliation', { query: { ...query } }),
+  freight: (query: { from: string; to: string }) =>
+    api<{ items: FreightRow[]; flagged: number; store_cost: Money }>('/admin/finance/freight', { query: { ...query } }),
   transactions: (query: { from: string; to: string; kind?: TxnKind | ''; reconciled?: 'true' | 'false' | ''; page?: number; page_size?: number }) =>
     api<Page<Transaction>>('/admin/finance/transactions', { query: { ...query } }),
   reconcile: (kind: TxnKind, id: string, body: { statement_ref: string; note: string }) =>

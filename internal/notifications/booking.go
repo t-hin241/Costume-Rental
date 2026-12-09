@@ -10,34 +10,60 @@ import (
 	"webee_rentor/internal/businesstime"
 	"webee_rentor/internal/identity"
 	"webee_rentor/internal/money"
+	"webee_rentor/internal/platform/postgres"
 	"webee_rentor/internal/rentals"
 )
 
-// BookingMail writes the emails customers get about their bookings and queues
-// them. It satisfies rentalsapp.Notifier.
+// EmailLookup resolves a customer's address inside the caller's transaction,
+// so no address is copied onto bookings.
+type EmailLookup func(ctx context.Context, q postgres.Querier, id identity.UserID) (string, error)
+
+// BookingMail writes the emails about bookings into the caller's
+// transaction: to customers, and to the shop's own address for what staff
+// must act on (decision D49). It satisfies rentalsapp.Notifier.
 type BookingMail struct {
-	queue   *Queue
+	out     Writer
 	shop    string
+	shopTo  string
 	loc     *time.Location
-	emailOf func(ctx context.Context, id identity.UserID) (string, error)
+	emailOf EmailLookup
 }
 
-// NewBookingMail builds the mailer. emailOf resolves the customer's address
-// at send time, so no address is copied onto bookings.
-func NewBookingMail(q *Queue, shopName string, emailOf func(ctx context.Context, id identity.UserID) (string, error)) (*BookingMail, error) {
-	if q == nil || strings.TrimSpace(shopName) == "" || emailOf == nil {
-		return nil, errors.New("notifications: BookingMail needs a queue, a shop name and an email lookup")
+// NewBookingMail builds the mailer. shopEmail receives the staff emails;
+// empty sends none.
+func NewBookingMail(out Writer, shopName, shopEmail string, emailOf EmailLookup) (*BookingMail, error) {
+	if out == nil || strings.TrimSpace(shopName) == "" || emailOf == nil {
+		return nil, errors.New("notifications: BookingMail needs an outbox, a shop name and an email lookup")
 	}
 	loc, err := businesstime.LoadLocation()
 	if err != nil {
 		return nil, err
 	}
-	return &BookingMail{queue: q, shop: shopName, loc: loc, emailOf: emailOf}, nil
+	return &BookingMail{out: out, shop: shopName, shopTo: strings.TrimSpace(shopEmail), loc: loc, emailOf: emailOf}, nil
 }
 
-// BookingChanged sends the email for a booking event. Events without a
-// template send nothing. For a reschedule, deadline is the new pickup time.
-func (m *BookingMail) BookingChanged(ctx context.Context, customer identity.UserID, code string, action rentals.Action, deadline time.Time) error {
+func (m *BookingMail) local(t time.Time) string { return t.In(m.loc).Format("15:04 02/01/2006") }
+
+// toCustomer writes one email to the booking's customer.
+func (m *BookingMail) toCustomer(ctx context.Context, q postgres.Querier, customer identity.UserID, code, kind, key, subject, body string) error {
+	email, err := m.emailOf(ctx, q, customer)
+	if err != nil {
+		return fmt.Errorf("booking %s customer email: %w", code, err)
+	}
+	return m.out.Put(ctx, q, key, Message{Kind: kind, To: email, Subject: fmt.Sprintf("[%s] %s", m.shop, subject), Body: "Xin chào,\n\n" + body})
+}
+
+// toShop writes one email to the shop's address, if one is set.
+func (m *BookingMail) toShop(ctx context.Context, q postgres.Querier, kind, subject, body string) error {
+	if m.shopTo == "" {
+		return nil
+	}
+	return m.out.Put(ctx, q, "", Message{Kind: kind, To: m.shopTo, Subject: fmt.Sprintf("[%s] %s", m.shop, subject), Body: body})
+}
+
+// BookingChanged writes the email for a booking event. Events without a
+// template write nothing. For a reschedule, deadline is the new pickup time.
+func (m *BookingMail) BookingChanged(ctx context.Context, q postgres.Querier, customer identity.UserID, code string, action rentals.Action, deadline time.Time) error {
 	subject, body := "", ""
 	switch action {
 	case rentals.ActionConfirm:
@@ -48,27 +74,23 @@ func (m *BookingMail) BookingChanged(ctx context.Context, customer identity.User
 		subject, body = "Đơn đã hết hạn giữ hàng", fmt.Sprintf("Đơn %s đã hết thời gian giữ hàng nên không còn hiệu lực. Khoản đã thanh toán (nếu có) sẽ được hoàn sau khi cửa hàng duyệt.\n", code)
 	case rentals.ActionReportMissing:
 		subject = "Đơn còn món chưa trả"
-		body = fmt.Sprintf("Đơn %s còn món chưa được trả. Vui lòng tìm lại và liên hệ cửa hàng trước %s (giờ Việt Nam).\n", code, deadline.In(m.loc).Format("15:04 02/01/2006"))
+		body = fmt.Sprintf("Đơn %s còn món chưa được trả. Vui lòng tìm lại và liên hệ cửa hàng trước %s (giờ Việt Nam).\n", code, m.local(deadline))
 	case rentals.ActionComplete:
 		subject, body = "Đơn đã hoàn tất", fmt.Sprintf("Đơn %s đã hoàn tất. Cảm ơn bạn đã thuê tại %s.\n", code, m.shop)
 	case rentals.ActionReschedule:
 		subject = "Cửa hàng đã đổi lịch đơn thuê"
-		body = fmt.Sprintf("Cửa hàng đã đổi lịch đơn %s. Lịch nhận mới: %s (giờ Việt Nam). Vui lòng xem chi tiết trên trang đơn thuê.\n", code, deadline.In(m.loc).Format("15:04 02/01/2006"))
+		body = fmt.Sprintf("Cửa hàng đã đổi lịch đơn %s. Lịch nhận mới: %s (giờ Việt Nam). Vui lòng xem chi tiết trên trang đơn thuê.\n", code, m.local(deadline))
 	default:
 		return nil
 	}
-	email, err := m.emailOf(ctx, customer)
-	if err != nil {
-		return fmt.Errorf("booking %s customer email: %w", code, err)
-	}
-	return m.queue.Enqueue(Message{Kind: string(action), To: email, Subject: fmt.Sprintf("[%s] %s", m.shop, subject), Body: "Xin chào,\n\n" + body})
+	return m.toCustomer(ctx, q, customer, code, string(action), "", subject, body)
 }
 
-// ModificationChanged sends the email for a change request of a booking:
+// ModificationChanged writes the email for a change request of a booking:
 // quoted (with what to pay and until when), confirmed, rejected or expired.
-// Other statuses send nothing.
-func (m *BookingMail) ModificationChanged(ctx context.Context, customer identity.UserID, code string, status rentals.ModificationStatus, due money.Money, deadline time.Time) error {
-	until := deadline.In(m.loc).Format("15:04 02/01/2006")
+// Other statuses write nothing.
+func (m *BookingMail) ModificationChanged(ctx context.Context, q postgres.Querier, customer identity.UserID, code string, status rentals.ModificationStatus, due money.Money, deadline time.Time) error {
+	until := m.local(deadline)
 	subject, body := "", ""
 	switch status {
 	case rentals.ModQuoted:
@@ -86,12 +108,80 @@ func (m *BookingMail) ModificationChanged(ctx context.Context, customer identity
 	default:
 		return nil
 	}
-	email, err := m.emailOf(ctx, customer)
-	if err != nil {
-		return fmt.Errorf("booking %s customer email: %w", code, err)
+	return m.toCustomer(ctx, q, customer, code, "modification_"+strings.ToLower(string(status)), "", subject, body)
+}
+
+// Remind writes a reminder before a milestone (D49). The reminder's key
+// makes a second write for the same milestone a no-op.
+func (m *BookingMail) Remind(ctx context.Context, q postgres.Querier, customer identity.UserID, code string, r rentals.Reminder) error {
+	subject, body := "", ""
+	switch r.Kind {
+	case rentals.RemindPickup:
+		subject = "Nhắc lịch nhận đơn thuê"
+		body = fmt.Sprintf("Đơn %s sẽ được nhận hoặc giao lúc %s (giờ Việt Nam). Vui lòng xem chi tiết và số tiền còn phải thanh toán trước khi nhận trên trang đơn thuê. Nếu không thể nhận, hãy báo cửa hàng sớm.\n", code, m.local(r.At))
+	case rentals.RemindDue:
+		subject = "Nhắc hạn trả đơn thuê"
+		body = fmt.Sprintf("Đơn %s đến hạn trả lúc %s (giờ Việt Nam). Trả sau hạn có thể bị tính phí trễ theo chính sách của cửa hàng.\n", code, m.local(r.At))
+	case rentals.RemindOverdue:
+		subject = fmt.Sprintf("Đơn thuê đã quá hạn trả (nhắc lần %d)", r.Round)
+		body = fmt.Sprintf("Đơn %s đã quá hạn trả (hạn %s, giờ Việt Nam) mà còn món chưa trả. Vui lòng trả hàng sớm nhất có thể hoặc liên hệ cửa hàng. Phí trễ được tính theo chính sách của cửa hàng.\n", code, m.local(r.At))
+	default:
+		return nil
 	}
-	kind := "modification_" + strings.ToLower(string(status))
-	return m.queue.Enqueue(Message{Kind: kind, To: email, Subject: fmt.Sprintf("[%s] %s", m.shop, subject), Body: "Xin chào,\n\n" + body})
+	return m.toCustomer(ctx, q, customer, code, "remind_"+strings.ToLower(string(r.Kind)), r.Key, subject, body)
+}
+
+// RefundPaid tells the customer a refund went out.
+func (m *BookingMail) RefundPaid(ctx context.Context, q postgres.Querier, customer identity.UserID, code string, amount money.Money) error {
+	return m.toCustomer(ctx, q, customer, code, "refund_paid", "", "Cửa hàng đã hoàn tiền",
+		fmt.Sprintf("Cửa hàng đã chi hoàn %s cho đơn %s. Thời gian tiền về tài khoản tùy ngân hàng hoặc phương thức nhận.\n", formatVND(amount), code))
+}
+
+var feeNames = map[rentals.FeeKind]string{
+	rentals.FeeLateReturn: "phí trả trễ", rentals.FeeCleaning: "phí vệ sinh", rentals.FeeDamageRepair: "phí sửa chữa hư hỏng",
+	rentals.FeeDamageReplacement: "phí thay thế món hỏng", rentals.FeeLostItem: "phí mất món", rentals.FeeRedelivery: "phí giao lại",
+}
+
+// FeeApproved tells the customer an after-rental fee was approved.
+func (m *BookingMail) FeeApproved(ctx context.Context, q postgres.Querier, customer identity.UserID, code string, kind rentals.FeeKind, amount money.Money) error {
+	name, ok := feeNames[kind]
+	if !ok {
+		name = "phí phát sinh"
+	}
+	return m.toCustomer(ctx, q, customer, code, "fee_approved", "", "Phí phát sinh của đơn thuê",
+		fmt.Sprintf("Đơn %s có %s %s đã được duyệt. Căn cứ và số tiền còn phải thanh toán (nếu có) xem trên trang đơn thuê; phí được trừ vào tiền bảo đảm nếu có.\n", code, name, formatVND(amount)))
+}
+
+// ComplaintDecided tells the customer what the shop did with their delivery
+// complaint; the shop's note is on the booking page.
+func (m *BookingMail) ComplaintDecided(ctx context.Context, q postgres.Querier, customer identity.UserID, code string, status rentals.ComplaintStatus) error {
+	subject, body := "", ""
+	switch status {
+	case rentals.ComplaintAccepted:
+		subject, body = "Khiếu nại giao hàng đã được chấp nhận", fmt.Sprintf("Cửa hàng đã chấp nhận khiếu nại giao hàng của đơn %s và sẽ giao bù hoặc hoàn tiền thuê. Nếu có món cần thu hồi, shipper sẽ đến lấy miễn phí.\n", code)
+	case rentals.ComplaintRejected:
+		subject, body = "Khiếu nại giao hàng không được chấp nhận", fmt.Sprintf("Cửa hàng không chấp nhận khiếu nại giao hàng của đơn %s. Lý do xem trên trang đơn thuê.\n", code)
+	case rentals.ComplaintReplaced:
+		subject, body = "Cửa hàng đã giao bù", fmt.Sprintf("Cửa hàng đã gửi món thay thế cho đơn %s, miễn phí giao. Theo dõi vận đơn trên trang đơn thuê.\n", code)
+	case rentals.ComplaintRefunded:
+		subject, body = "Cửa hàng hoàn tiền thuê theo khiếu nại", fmt.Sprintf("Cửa hàng đã giảm tiền thuê của đơn %s cho các món bị ảnh hưởng. Khoản hoàn (nếu có) được chi sau khi duyệt.\n", code)
+	default:
+		return nil
+	}
+	return m.toCustomer(ctx, q, customer, code, "complaint_"+strings.ToLower(string(status)), "", subject, body)
+}
+
+// ShopNewBooking tells the shop a booking waits for staff confirmation.
+func (m *BookingMail) ShopNewBooking(ctx context.Context, q postgres.Querier, code string) error {
+	return m.toShop(ctx, q, "shop_new_booking", "Đơn mới chờ xác nhận",
+		fmt.Sprintf("Có đơn mới %s chờ nhân viên xác nhận. Mở trang vận hành để xem và xác nhận.\n", code))
+}
+
+// ShopNewComplaint tells the shop a customer reported a delivery problem.
+func (m *BookingMail) ShopNewComplaint(ctx context.Context, q postgres.Querier, code string, kind rentals.ComplaintKind) error {
+	what := map[rentals.ComplaintKind]string{rentals.ComplaintMissingItem: "thiếu món", rentals.ComplaintWrongItem: "sai món hoặc sai size", rentals.ComplaintDamagedOnArrival: "hỏng khi nhận"}[kind]
+	return m.toShop(ctx, q, "shop_new_complaint", "Khiếu nại giao hàng mới",
+		fmt.Sprintf("Đơn %s có khiếu nại giao hàng mới (%s). Mở trang Giao nhận để xác minh và xử lý.\n", code, what))
 }
 
 // formatVND writes an amount the way Vietnamese customers read it: 450.000đ.

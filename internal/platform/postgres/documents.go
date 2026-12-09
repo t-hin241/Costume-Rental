@@ -20,6 +20,8 @@ const (
 	// DocDeliveryArea is the courier service area with its fee table
 	// (decision D43); without an active version only the counter is offered.
 	DocDeliveryArea DocumentKind = "DELIVERY_AREA"
+	// DocTerms is the rental terms text customers accept when booking (D50).
+	DocTerms DocumentKind = "TERMS"
 )
 
 // SaveDocument stores a new immutable policy version and, when activate is

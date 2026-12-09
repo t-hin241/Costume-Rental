@@ -22,6 +22,20 @@ function reservationText(p: PublicPolicy): string {
   return kind === 'FIXED' && amount ? formatMoney(amount) : `${percent}% tiền thuê`;
 }
 
+/** The rental terms the shop published (D50), shown as written. */
+function TermsCard() {
+  const terms = useQuery({ queryKey: ['rental-terms'], queryFn: storeApi.terms, staleTime: 5 * 60_000 });
+  const t = terms.data?.terms;
+  if (!t) return null;
+  return (
+    <div id="terms" style={{ marginTop: 24 }}>
+      <Card title={`${t.title} (bản ${t.version})`}>
+        <div className="multiline small">{t.body}</div>
+      </Card>
+    </div>
+  );
+}
+
 export default function Policies() {
   const policy = useQuery({ queryKey: ['public-policy'], queryFn: storeApi.policy, staleTime: 5 * 60_000 });
   return (
@@ -62,6 +76,7 @@ export default function Policies() {
           </div>
         )}
       </QueryState>
+      <TermsCard />
     </div>
   );
 }

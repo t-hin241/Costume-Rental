@@ -3,7 +3,9 @@ package rentalsapp_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"webee_rentor/internal/inventory/inventoryapp"
 	"webee_rentor/internal/money"
 	"webee_rentor/internal/payments"
+	"webee_rentor/internal/platform/postgres"
 	"webee_rentor/internal/platform/postgres/pgtest"
 	"webee_rentor/internal/rentals"
 	"webee_rentor/internal/rentals/rentalsapp"
@@ -1285,12 +1288,61 @@ type recordedNotice struct {
 	action rentals.Action
 }
 
-// notices records what customers were told; fail makes every send fail.
+// notices records what customers and the shop were told; fail makes every
+// write fail, as a broken outbox would.
 type notices struct {
-	mu   sync.Mutex
-	got  []recordedNotice
-	mods []recordedModNotice
-	fail bool
+	mu     sync.Mutex
+	got    []recordedNotice
+	mods   []recordedModNotice
+	events []string // "code kind" of the other emails
+	fail   bool
+}
+
+func (n *notices) note(code, kind string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.events = append(n.events, code+" "+kind)
+	if n.fail {
+		return errors.New("outbox down")
+	}
+	return nil
+}
+
+// sent lists the other emails written for a booking code.
+func (n *notices) sent(code string) []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var out []string
+	for _, e := range n.events {
+		if strings.HasPrefix(e, code+" ") {
+			out = append(out, strings.TrimPrefix(e, code+" "))
+		}
+	}
+	return out
+}
+
+func (n *notices) Remind(_ context.Context, _ postgres.Querier, _ identity.UserID, code string, r rentals.Reminder) error {
+	return n.note(code, "remind "+r.Key)
+}
+
+func (n *notices) RefundPaid(_ context.Context, _ postgres.Querier, _ identity.UserID, code string, amount money.Money) error {
+	return n.note(code, fmt.Sprintf("refund %d", amount.Amount()))
+}
+
+func (n *notices) FeeApproved(_ context.Context, _ postgres.Querier, _ identity.UserID, code string, kind rentals.FeeKind, amount money.Money) error {
+	return n.note(code, fmt.Sprintf("fee %s %d", kind, amount.Amount()))
+}
+
+func (n *notices) ComplaintDecided(_ context.Context, _ postgres.Querier, _ identity.UserID, code string, status rentals.ComplaintStatus) error {
+	return n.note(code, "complaint "+string(status))
+}
+
+func (n *notices) ShopNewBooking(_ context.Context, _ postgres.Querier, code string) error {
+	return n.note(code, "shop new booking")
+}
+
+func (n *notices) ShopNewComplaint(_ context.Context, _ postgres.Querier, code string, kind rentals.ComplaintKind) error {
+	return n.note(code, "shop new complaint "+string(kind))
 }
 
 type recordedModNotice struct {
@@ -1299,7 +1351,7 @@ type recordedModNotice struct {
 	due    int64
 }
 
-func (n *notices) ModificationChanged(_ context.Context, _ identity.UserID, code string, status rentals.ModificationStatus, due money.Money, _ time.Time) error {
+func (n *notices) ModificationChanged(_ context.Context, _ postgres.Querier, _ identity.UserID, code string, status rentals.ModificationStatus, due money.Money, _ time.Time) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.mods = append(n.mods, recordedModNotice{code, status, due.Amount()})
@@ -1321,7 +1373,7 @@ func (n *notices) modsOf(code string) []rentals.ModificationStatus {
 	return out
 }
 
-func (n *notices) BookingChanged(_ context.Context, _ identity.UserID, code string, action rentals.Action, _ time.Time) error {
+func (n *notices) BookingChanged(_ context.Context, _ postgres.Querier, _ identity.UserID, code string, action rentals.Action, _ time.Time) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.got = append(n.got, recordedNotice{code, action})
@@ -1351,7 +1403,7 @@ func (e *env) withNotices(n *notices) {
 	e.svc = rentalsapp.New(e.f.Pool, loc, rentalsapp.WithClock(e.clock.Now), rentalsapp.WithNotifier(n))
 }
 
-func TestCustomerIsToldAfterTheChangeCommits(t *testing.T) {
+func TestCustomerIsToldWithTheChange(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
 	n := &notices{}
@@ -1386,15 +1438,22 @@ func TestCustomerIsToldAfterTheChangeCommits(t *testing.T) {
 	}
 }
 
-func TestFailedNotificationDoesNotUndoTheChange(t *testing.T) {
+// D49: the email is written in the change's transaction, so an email that
+// cannot be stored stops the change; nothing happens without its email.
+// (Delivery failures happen later, in the dispatcher, and change nothing.)
+func TestAnEmailThatCannotBeStoredStopsTheChange(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
-	e.withNotices(&notices{fail: true})
+	n := &notices{}
+	e.withNotices(n)
 	e.f.Assets(e.c.JacketM, 1)
 	a := e.f.User("a", identity.RoleCustomer)
 	b := e.place(a, e.at("2026-11-10", "morning", e.item(e.c.JacketM)))
-	got, err := e.svc.Cancel(ctx, a, b.ID, rentalsapp.CancelInput{Reason: rentals.CancelCustomerRequest})
-	if err != nil || got.Status != rentals.StatusCancelled {
-		t.Fatalf("cancel = %v, %v", got, err)
+	n.fail = true
+	if _, err := e.svc.Cancel(ctx, a, b.ID, rentalsapp.CancelInput{Reason: rentals.CancelCustomerRequest}); err == nil {
+		t.Fatal("the cancellation committed without its email")
+	}
+	if n := e.count(`SELECT count(*) FROM bookings WHERE id = $1 AND status = 'PENDING_CONFIRMATION'`, b.ID); n != 1 {
+		t.Fatal("the booking changed although its email could not be stored")
 	}
 }

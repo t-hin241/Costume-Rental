@@ -82,7 +82,7 @@ export function DeliveryTracking({ bookingId }: { bookingId: string }) {
   );
 }
 
-type Dialog = 'shipment' | 'event' | 'classify' | 'close' | null;
+type Dialog = 'shipment' | 'event' | 'classify' | 'close' | 'items' | 'final_fee' | null;
 
 /** One shipment with the staff actions the server allows now. */
 export function DeliveryTaskCard({ task, showBooking }: { task: DeliveryTask; showBooking?: boolean }) {
@@ -104,6 +104,11 @@ export function DeliveryTaskCard({ task, showBooking }: { task: DeliveryTask; sh
         { label: 'Địa chỉ', value: addressText(task) },
         { label: 'Mã vận đơn', value: task.shipment_code ? <span className="mono">{task.shipment_code}</span> : 'Chưa có' },
         { label: 'Phí khách trả', value: formatMoney(task.customer_fee) },
+        ...(task.carrier_fee_estimated ? [{ label: 'Cước ước tính', value: formatMoney(task.carrier_fee_estimated) }] : []),
+        ...(task.carrier_fee_final ? [{ label: 'Cước thực tế', value: formatMoney(task.carrier_fee_final) }] : []),
+        ...(task.items.some((i) => i.lost || i.damaged) ? [{
+          label: 'Hãng báo', value: task.items.filter((i) => i.lost || i.damaged).map((i) => `${i.asset_code} ${i.lost ? 'mất' : 'hỏng'}`).join(', '),
+        }] : []),
         ...(task.delivered_at ? [{ label: 'Hãng báo đã giao', value: formatDateTime(task.delivered_at) }] : []),
         ...(task.received_at ? [{ label: 'Về cửa hàng', value: formatDateTime(task.received_at) }] : []),
         ...(task.follow_up ? [{ label: 'Hướng xử lý', value: `${followUp[task.follow_up]}${task.closed_reason ? ` · ${task.closed_reason}` : ''}` }] : []),
@@ -114,6 +119,9 @@ export function DeliveryTaskCard({ task, showBooking }: { task: DeliveryTask; sh
             <li key={a.id}>{formatDateTime(a.at)} · {deliveryStatus[a.status].label} · {deliveryFault[a.fault]}{a.reason ? ` · ${a.reason}` : ''}</li>
           ))}
         </ul>
+      )}
+      {task.to_book && (
+        <Notice tone="warning" title="Cần đặt vận đơn lấy hàng">Đặt shipper lấy hàng trên ứng dụng của hãng rồi nhập mã vận đơn.</Notice>
       )}
       {task.awaiting_follow_up && (
         <Notice tone="warning" title="Hãng đã ngừng giao/lấy">
@@ -129,11 +137,15 @@ export function DeliveryTaskCard({ task, showBooking }: { task: DeliveryTask; sh
         {task.actions.includes('RECEIVE') && <Button size="sm" loading={simple.isPending} onClick={() => simple.mutate(() => deliveryApi.receive(task.id))}>Đã nhận kiện về</Button>}
         {task.actions.includes('CONFIRM_CANCELLED') && <Button size="sm" variant="outline" loading={simple.isPending} onClick={() => simple.mutate(() => deliveryApi.confirmCancelled(task.id))}>Hãng đã hủy</Button>}
         {task.can_collect_at_store && <Button size="sm" loading={simple.isPending} onClick={() => simple.mutate(() => deliveryApi.collect(task.id))}>Khách đã nhận tại cửa hàng</Button>}
+        {task.actions.includes('RECORD_ITEMS') && task.items.length > 0 && <Button size="sm" variant="ghost" onClick={() => setDialog('items')}>Hãng làm mất/hỏng món</Button>}
+        {task.actions.includes('RECORD_FINAL_FEE') && <Button size="sm" variant="ghost" onClick={() => setDialog('final_fee')}>{task.carrier_fee_final ? 'Sửa cước thực tế' : 'Ghi cước thực tế'}</Button>}
       </div>
       {dialog === 'shipment' && <ShipmentDialog task={task} invalidate={invalidate} onClose={() => setDialog(null)} />}
       {dialog === 'event' && <EventDialog task={task} invalidate={invalidate} onClose={() => setDialog(null)} />}
       {dialog === 'classify' && <ClassifyDialog task={task} invalidate={invalidate} onClose={() => setDialog(null)} />}
       {dialog === 'close' && <CloseDialog task={task} invalidate={invalidate} onClose={() => setDialog(null)} />}
+      {dialog === 'items' && <CarrierItemsDialog task={task} invalidate={invalidate} onClose={() => setDialog(null)} />}
+      {dialog === 'final_fee' && <FinalFeeDialog task={task} invalidate={invalidate} onClose={() => setDialog(null)} />}
     </div>
   );
 }
@@ -253,6 +265,64 @@ function CloseDialog({ task, invalidate, onClose }: DialogProps) {
         )}
         <Field label="Lý do" required hint="Lưu vào lịch sử thao tác."><Textarea value={body.reason} maxLength={500} onChange={(e) => setBody({ ...body, reason: e.target.value })} /></Field>
         <div className="action-bar"><Button type="submit" disabled={!ready} loading={save.isPending}>Xác nhận</Button></div>
+      </form>
+    </Modal>
+  );
+}
+
+/** Items the carrier lost or damaged (T05): a lost item is never charged to the customer. */
+function CarrierItemsDialog({ task, invalidate, onClose }: DialogProps) {
+  const [outcome, setOutcome] = useState<'LOST' | 'DAMAGED'>('LOST');
+  const [assets, setAssets] = useState<string[]>([]);
+  const [reason, setReason] = useState('');
+  const save = useAction(() => deliveryApi.recordItems(task.id, { outcome, asset_ids: assets, reason: reason.trim() }), {
+    inline: true, success: 'Đã ghi nhận món hãng làm mất/hỏng.', invalidate, onSuccess: onClose,
+  });
+  const open = task.items.filter((i) => !i.lost);
+  const submit = (e: FormEvent) => { e.preventDefault(); save.mutate(undefined); };
+  return (
+    <Modal open title="Hãng làm mất hoặc hỏng món" onClose={onClose} wide>
+      <form className="stack" onSubmit={submit}>
+        <div className="chip-group" role="radiogroup" aria-label="Hãng báo">
+          <button type="button" role="radio" className="chip" aria-checked={outcome === 'LOST'} onClick={() => setOutcome('LOST')}>Làm mất</button>
+          <button type="button" role="radio" className="chip" aria-checked={outcome === 'DAMAGED'} onClick={() => setOutcome('DAMAGED')}>Làm hỏng</button>
+        </div>
+        <p className="small muted">{outcome === 'LOST'
+          ? 'Món mất không tính phí cho khách; tài sản chuyển sang mất và thôi giữ lịch. Tiền hãng bồi thường ghi ở doanh thu ngoài website, nhóm "Khoản thu khác".'
+          : 'Phí hư hỏng cho món này cần bằng chứng hư hỏng mới do khách gây ra.'}</p>
+        <Field label="Món" required>
+          <div className="stack-sm">
+            {open.map((i) => (
+              <Checkbox key={i.asset_id} label={<span className="mono">{i.asset_code}</span>} checked={assets.includes(i.asset_id)}
+                onChange={(e) => setAssets((list) => e.target.checked ? [...list, i.asset_id] : list.filter((a) => a !== i.asset_id))} />
+            ))}
+          </div>
+        </Field>
+        <Field label="Lý do" required hint="Lưu vào lịch sử thao tác."><Textarea value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} /></Field>
+        <FormError error={save.error} />
+        <div className="action-bar"><Button type="submit" disabled={assets.length === 0 || !reason.trim()} loading={save.isPending}>Ghi nhận</Button></div>
+      </form>
+    </Modal>
+  );
+}
+
+/** The carrier's final charge, for reconciliation; the customer's fee never changes. */
+function FinalFeeDialog({ task, invalidate, onClose }: DialogProps) {
+  const [amount, setAmount] = useState(task.carrier_fee_final ? String(task.carrier_fee_final.amount) : '');
+  const value = Number(amount);
+  const save = useAction(() => deliveryApi.finalFee(task.id, { amount: value, currency: 'VND' }), {
+    inline: true, success: 'Đã ghi cước thực tế.', invalidate, onSuccess: onClose,
+  });
+  const submit = (e: FormEvent) => { e.preventDefault(); save.mutate(undefined); };
+  return (
+    <Modal open title="Cước thực tế của hãng" onClose={onClose}>
+      <form className="stack" onSubmit={submit}>
+        <p className="small muted">Dùng để đối soát với cước ước tính và phí khách đã trả. Phí khách không đổi.</p>
+        <Field label="Số tiền (đồng)" required>
+          <Input type="number" inputMode="numeric" min={0} step={1000} value={amount} onChange={(e) => setAmount(e.target.value)} />
+        </Field>
+        <FormError error={save.error} />
+        <div className="action-bar"><Button type="submit" disabled={amount === '' || !Number.isInteger(value) || value < 0} loading={save.isPending}>Lưu</Button></div>
       </form>
     </Modal>
   );

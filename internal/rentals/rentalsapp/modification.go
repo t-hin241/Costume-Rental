@@ -68,7 +68,7 @@ func unchangedLines(b *rentals.Booking, in []LineChangeInput) []LineChangeInput 
 // holds nothing yet; QuoteModification prices it and holds the inventory.
 func (s *Service) RequestModification(ctx context.Context, p identity.Principal, id rentals.BookingID, in ModificationInput) (*rentals.Modification, error) {
 	var out *rentals.Modification
-	b, err := s.mutate(ctx, p, id, rentals.ActionModify, func(tx pgx.Tx, b *rentals.Booking, scope identity.Scope, now time.Time) ([]rentals.Transition, error) {
+	_, err := s.mutate(ctx, p, id, rentals.ActionModify, func(tx pgx.Tx, b *rentals.Booking, scope identity.Scope, now time.Time) ([]rentals.Transition, error) {
 		pkgID := b.Package.ID
 		var newPkg *catalog.RentalPackage
 		if in.NewPackageID != "" {
@@ -119,7 +119,7 @@ func (s *Service) RequestModification(ctx context.Context, p identity.Principal,
 		}
 		out = m
 		if !in.Quote {
-			return []rentals.Transition{t}, nil
+			return []rentals.Transition{t}, s.tellModification(ctx, tx, b, m)
 		}
 		q, err := s.quoteIn(ctx, tx, p, b, m, scope, now)
 		if err != nil {
@@ -128,12 +128,11 @@ func (s *Service) RequestModification(ctx context.Context, p identity.Principal,
 		if _, err := rentalspg.SaveModification(ctx, tx, m, v, now); err != nil {
 			return nil, err
 		}
-		return []rentals.Transition{t, q}, nil
+		return []rentals.Transition{t, q}, s.tellModification(ctx, tx, b, m)
 	})
 	if err != nil {
 		return nil, err
 	}
-	s.tellModification(ctx, b, out)
 	return out, nil
 }
 
@@ -369,13 +368,10 @@ func (s *Service) withModification(ctx context.Context, p identity.Principal, id
 }
 
 // inModification locks the booking then the modification (the global lock
-// order), runs fn and saves both when fn returns a transition. The customer
-// hears about the change after the commit.
+// order), runs fn and saves both when fn returns a transition, with the
+// customer's email in the same transaction.
 func (s *Service) inModification(ctx context.Context, id rentals.ModificationID, fn func(tx pgx.Tx, b *rentals.Booking, m *rentals.Modification, now time.Time) (*rentals.Transition, error)) error {
-	var changedB *rentals.Booking
-	var changedM *rentals.Modification
-	err := postgres.InTx(ctx, s.pool, func(tx pgx.Tx) error {
-		changedB, changedM = nil, nil
+	return postgres.InTx(ctx, s.pool, func(tx pgx.Tx) error {
 		peek, _, err := rentalspg.LoadModification(ctx, tx, id, false)
 		if err != nil {
 			return err
@@ -402,11 +398,6 @@ func (s *Service) inModification(ctx context.Context, id rentals.ModificationID,
 		if err := s.record(ctx, tx, *t); err != nil {
 			return err
 		}
-		changedB, changedM = b, m
-		return nil
+		return s.tellModification(ctx, tx, b, m)
 	})
-	if err == nil && changedM != nil {
-		s.tellModification(ctx, changedB, changedM)
-	}
-	return err
 }

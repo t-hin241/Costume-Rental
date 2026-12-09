@@ -76,6 +76,10 @@ func run(email string) (string, error) {
 // noMail: bootstrapping sends no email.
 type noMail struct{}
 
-func (noMail) VerifyEmail(context.Context, string, string, time.Time) error   { return nil }
-func (noMail) PasswordReset(context.Context, string, string, time.Time) error { return nil }
-func (noMail) AccountExists(context.Context, string) error                    { return nil }
+func (noMail) VerifyEmail(context.Context, postgres.Querier, string, string, time.Time) error {
+	return nil
+}
+func (noMail) PasswordReset(context.Context, postgres.Querier, string, string, time.Time) error {
+	return nil
+}
+func (noMail) AccountExists(context.Context, postgres.Querier, string) error { return nil }

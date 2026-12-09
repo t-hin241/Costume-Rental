@@ -71,7 +71,7 @@ func (s *Service) RaiseComplaint(ctx context.Context, p identity.Principal, id r
 			return nil, err
 		}
 		out = c
-		return []rentals.Transition{t}, nil
+		return []rentals.Transition{t}, s.notifyWith(func(n Notifier) error { return n.ShopNewComplaint(ctx, tx, b.Code, c.Kind) })
 	})
 	if err != nil {
 		return nil, err
@@ -109,7 +109,7 @@ func (s *Service) onComplaint(ctx context.Context, p identity.Principal, id rent
 			return nil, err
 		}
 		out = c
-		return ts, nil
+		return ts, s.notifyWith(func(n Notifier) error { return n.ComplaintDecided(ctx, tx, b.CustomerID, b.Code, c.Status) })
 	})
 	if err != nil {
 		return nil, err

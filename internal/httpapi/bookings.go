@@ -314,6 +314,10 @@ type bookingDetail struct {
 	ContactNotes []contactNoteDTO `json:"contact_notes"`
 	// Complaints are the delivery complaints of the booking (decision D20).
 	Complaints []complaintDTO `json:"complaints"`
+	// TermsVersion and TermsAcceptedAt: the rental terms accepted when
+	// booking (D50); null when none were published.
+	TermsVersion    *string    `json:"terms_version"`
+	TermsAcceptedAt *time.Time `json:"terms_accepted_at"`
 }
 
 func detailOf(d rentalsapp.Detail) bookingDetail {
@@ -342,6 +346,7 @@ func detailOf(d rentalsapp.Detail) bookingDetail {
 		}),
 		ContactNotes: mapped(d.ContactNotes, contactNoteOf),
 		Complaints:   mapped(d.Complaints, complaintOf),
+		TermsVersion: jsonNull(b.TermsVersion), TermsAcceptedAt: timePtr(b.TermsAcceptedAt),
 		Transitions: mapped(d.Transitions, func(t rentalsapp.TransitionView) transitionDTO {
 			return transitionDTO{Action: t.Action, To: t.To, At: t.At, Actor: t.Actor, Note: t.Note}
 		}),

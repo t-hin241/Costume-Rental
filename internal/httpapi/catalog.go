@@ -391,6 +391,8 @@ type bookingInput struct {
 	Address    *addressInput `json:"address"`
 	CouponCode string        `json:"coupon_code"`
 	RequestKey string        `json:"request_key"`
+	// AcceptedTerms is the terms version the customer accepted (D50).
+	AcceptedTerms string `json:"accepted_terms"`
 }
 
 func (b bookingInput) place() (rentalsapp.PlaceInput, error) {
@@ -401,11 +403,12 @@ func (b bookingInput) place() (rentalsapp.PlaceInput, error) {
 	if len(b.Lines) > maxLines {
 		return rentalsapp.PlaceInput{}, domainerr.Invalid("lines", "too many lines")
 	}
-	if len(b.SlotID) > maxIDLength || len(b.RequestKey) > maxIDLength || len(b.CouponCode) > maxIDLength {
+	if len(b.SlotID) > maxIDLength || len(b.RequestKey) > maxIDLength || len(b.CouponCode) > maxIDLength || len(b.AcceptedTerms) > maxIDLength {
 		return rentalsapp.PlaceInput{}, domainerr.Invalid("request", "a field is too long")
 	}
 	in := rentalsapp.PlaceInput{
 		RequestKey: b.RequestKey, PackageID: b.PackageID, PickupDate: date, SlotID: b.SlotID, Outbound: b.Outbound, Return: b.Return, CouponCode: b.CouponCode,
+		AcceptedTerms: b.AcceptedTerms,
 		Lines: mapped(b.Lines, func(l lineInput) rentalsapp.LineInput {
 			picks := make(map[string]catalog.VariantID, len(l.Selections))
 			for k, v := range l.Selections {

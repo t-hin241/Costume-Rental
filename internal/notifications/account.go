@@ -9,10 +9,11 @@ import (
 	"time"
 
 	"webee_rentor/internal/businesstime"
+	"webee_rentor/internal/platform/postgres"
 )
 
 // AccountMail writes the account emails (verification, password reset,
-// duplicate registration) and queues them. It satisfies
+// duplicate registration) into the caller's transaction. It satisfies
 // identityapp.Notifier.
 //
 // Links point at frontend pages (decision D24): /verify-email,
@@ -21,27 +22,27 @@ import (
 // does not land in access logs or Referer headers; the page reads it and
 // posts it to the API.
 type AccountMail struct {
-	queue *Queue
-	base  *url.URL
-	shop  string
-	loc   *time.Location
+	out  Writer
+	base *url.URL
+	shop string
+	loc  *time.Location
 }
 
 // NewAccountMail validates the frontend base URL (https unless
 // allowInsecure, for local development).
-func NewAccountMail(q *Queue, baseURL, shopName string, allowInsecure bool) (*AccountMail, error) {
+func NewAccountMail(out Writer, baseURL, shopName string, allowInsecure bool) (*AccountMail, error) {
 	u, err := url.Parse(strings.TrimRight(baseURL, "/"))
 	if err != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(allowInsecure && u.Scheme == "http")) {
 		return nil, errors.New("notifications: APP_BASE_URL must be an absolute https URL without query or fragment")
 	}
-	if q == nil || strings.TrimSpace(shopName) == "" {
-		return nil, errors.New("notifications: AccountMail needs a queue and a shop name")
+	if out == nil || strings.TrimSpace(shopName) == "" {
+		return nil, errors.New("notifications: AccountMail needs an outbox and a shop name")
 	}
 	loc, err := businesstime.LoadLocation()
 	if err != nil {
 		return nil, err
 	}
-	return &AccountMail{queue: q, base: u, shop: shopName, loc: loc}, nil
+	return &AccountMail{out: out, base: u, shop: shopName, loc: loc}, nil
 }
 
 func (m *AccountMail) link(page, token string) string {
@@ -58,8 +59,8 @@ func (m *AccountMail) local(t time.Time) string {
 }
 
 // VerifyEmail sends the link that activates a new account.
-func (m *AccountMail) VerifyEmail(_ context.Context, email, token string, expiresAt time.Time) error {
-	return m.queue.Enqueue(Message{Kind: "verify-email", To: email,
+func (m *AccountMail) VerifyEmail(ctx context.Context, q postgres.Querier, email, token string, expiresAt time.Time) error {
+	return m.out.Put(ctx, q, "", Message{Kind: "verify-email", To: email,
 		Subject: fmt.Sprintf("[%s] Xác minh email đăng ký", m.shop),
 		Body: fmt.Sprintf(`Xin chào,
 
@@ -74,8 +75,8 @@ Nếu bạn không đăng ký, hãy bỏ qua email này; tài khoản sẽ khôn
 }
 
 // PasswordReset sends a single-use reset link.
-func (m *AccountMail) PasswordReset(_ context.Context, email, token string, expiresAt time.Time) error {
-	return m.queue.Enqueue(Message{Kind: "password-reset", To: email,
+func (m *AccountMail) PasswordReset(ctx context.Context, q postgres.Querier, email, token string, expiresAt time.Time) error {
+	return m.out.Put(ctx, q, "", Message{Kind: "password-reset", To: email,
 		Subject: fmt.Sprintf("[%s] Đặt lại mật khẩu", m.shop),
 		Body: fmt.Sprintf(`Xin chào,
 
@@ -92,8 +93,8 @@ Nếu bạn không yêu cầu, hãy bỏ qua email này; mật khẩu hiện t�
 
 // AccountExists tells a verified owner that someone tried to register the
 // address again.
-func (m *AccountMail) AccountExists(_ context.Context, email string) error {
-	return m.queue.Enqueue(Message{Kind: "account-exists", To: email,
+func (m *AccountMail) AccountExists(ctx context.Context, q postgres.Querier, email string) error {
+	return m.out.Put(ctx, q, "", Message{Kind: "account-exists", To: email,
 		Subject: fmt.Sprintf("[%s] Email này đã có tài khoản", m.shop),
 		Body: fmt.Sprintf(`Xin chào,
 

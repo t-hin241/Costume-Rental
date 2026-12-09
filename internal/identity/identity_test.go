@@ -193,3 +193,26 @@ func TestAMaskedPhoneKeepsOnlyItsLastThreeDigits(t *testing.T) {
 		}
 	}
 }
+
+// D50: a closed account stays closed; only customer accounts close this way.
+func TestCloseAccount(t *testing.T) {
+	admin := principal(t, "a1", identity.RoleAdmin)
+	u := identity.User{ID: "c1", Status: identity.UserActive, Roles: []identity.Role{identity.RoleCustomer}}
+	if _, err := u.Close(principal(t, "s1", identity.RoleRentalStaff), "x", time.Now()); !errors.Is(err, identity.ErrForbidden) {
+		t.Fatalf("staff closing err = %v", err)
+	}
+	ch, err := u.Close(admin, "khách yêu cầu", time.Now())
+	if err != nil || !ch.Changed || !ch.RevokeSessions || u.Status != identity.UserClosed {
+		t.Fatalf("close = %+v, %v, status %s", ch, err, u.Status)
+	}
+	if again, err := u.Close(admin, "lần nữa", time.Now()); err != nil || again.Changed {
+		t.Fatalf("closing twice = %+v, %v", again, err)
+	}
+	if _, err := u.Unlock(admin, "mở lại", time.Now()); !errors.Is(err, identity.ErrAccountClosed) {
+		t.Fatalf("unlocking a closed account err = %v", err)
+	}
+	staff := identity.User{ID: "s2", Status: identity.UserActive, Roles: []identity.Role{identity.RoleCustomer, identity.RoleFinance}}
+	if _, err := staff.Close(admin, "x", time.Now()); !errors.Is(err, identity.ErrNotCustomer) {
+		t.Fatalf("closing a staff account err = %v", err)
+	}
+}

@@ -235,7 +235,6 @@ type change func(tx pgx.Tx, b *rentals.Booking, scope identity.Scope, now time.T
 // mutate runs a booking use case: lock, authorise, apply, save, record.
 func (s *Service) mutate(ctx context.Context, p identity.Principal, id rentals.BookingID, action rentals.Action, fn change) (*rentals.Booking, error) {
 	var out *rentals.Booking
-	var done []rentals.Transition
 	err := postgres.InTx(ctx, s.pool, func(tx pgx.Tx) error {
 		b, v, err := rentalspg.LoadBooking(ctx, tx, id, true)
 		if err != nil {
@@ -256,16 +255,18 @@ func (s *Service) mutate(ctx context.Context, p identity.Principal, id rentals.B
 		if err := s.record(ctx, tx, ts...); err != nil {
 			return err
 		}
+		if err := s.tell(ctx, tx, b, ts); err != nil {
+			return err
+		}
 		if _, err := taxapp.SyncBooking(ctx, tx, b, now); err != nil {
 			return err
 		}
-		out, done = b, ts
+		out = b
 		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", action, id, err)
 	}
-	s.tell(ctx, out, done)
 	return out, nil
 }
 

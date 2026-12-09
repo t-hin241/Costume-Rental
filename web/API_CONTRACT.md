@@ -28,7 +28,7 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 |---|---|
 | Các route `/auth/*` | Đăng nhập, đăng ký, xác minh email, quên mật khẩu, MFA, bảo mật |
 | `GET /admin/users/{id}`, `PUT`/`DELETE /admin/users/{id}/roles/{role}` | Người dùng |
-| `POST /admin/users/{id}/lock`, `/unlock`, `/mfa-reset` | Người dùng |
+| `POST /admin/users/{id}/lock`, `/unlock`, `/mfa-reset` | Người dùng. Tài khoản `CLOSED` (đóng theo yêu cầu, D50) không mở khóa được: `409 identity.account_closed` |
 | `GET`/`POST /admin/permission-matrix` | Phân quyền |
 
 ### Công khai
@@ -43,6 +43,7 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 | `GET /store/calendar?from&to&outbound` | Tối đa 62 ngày. `min_date` là ngày đầu tiên còn slot đặt được. `outbound=COURIER` trả các khung giờ giao thay cho slot quầy (thời gian thuê bắt đầu ở cuối khung); chưa nạp khu vực giao nhận thì không có khung nào |
 | `GET /store/fulfillment-options` | `STORE`, cộng `COURIER` khi đã nạp khu vực giao nhận (D43). `zones` liệt kê khu vực đang phục vụ với `wards` (`code`, `name`) và phí `outbound_fee`, `return_fee`, `redelivery_fee` |
 | `GET /policies/public` | Phần chính sách khách được xem |
+| `GET /policies/terms` | Điều khoản thuê đang hiệu lực: `{ terms: { version, title, body } \| null }` (D50) |
 | `GET /media/{name}` | Ảnh đã tải lên, cache lâu dài vì tên ngẫu nhiên và file không đổi |
 | `POST /availability` | Kiểm tra tham khảo, có giới hạn tần suất theo IP |
 | `POST /quotes` | Báo giá đủ các khoản, có giới hạn tần suất theo IP |
@@ -55,7 +56,7 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 
 | Phương thức, đường dẫn | Quyền |
 |---|---|
-| `POST /bookings` (bắt buộc `request_key`, tối đa 64 ký tự) | `booking.create_own`. Gửi lại cùng key, kể cả đồng thời, trả về đơn đã tạo. Đã có `max_unpaid_holds` đơn đang giữ hàng chưa thu đồng nào thì trả `409 rentals.too_many_unpaid_holds`; thanh toán, hủy hoặc hết hạn giữ hàng thì đơn đó thôi được tính |
+| `POST /bookings` (bắt buộc `request_key`, tối đa 64 ký tự) | `booking.create_own`. Gửi lại cùng key, kể cả đồng thời, trả về đơn đã tạo. Đã có `max_unpaid_holds` đơn đang giữ hàng chưa thu đồng nào thì trả `409 rentals.too_many_unpaid_holds`; thanh toán, hủy hoặc hết hạn giữ hàng thì đơn đó thôi được tính. Khi đã đăng điều khoản thuê, body phải có `accepted_terms` đúng phiên bản đang hiệu lực: thiếu thì `400 rentals.terms_not_accepted`, sai bản thì `409 rentals.terms_outdated`; `BookingDetail` có `terms_version`, `terms_accepted_at` (D50) |
 | `GET /me/bookings?scope=active\|history` | `booking.read_own` |
 | `GET /bookings/{id}` | own hoặc `booking.read_all` |
 | `GET /bookings/{id}/cancellation-preview?reason=` | own hoặc `booking.cancel_any`. Khách luôn thấy điều khoản của khách; nhân viên truyền `NO_SHOW` hoặc `STAFF_DECISION`. Chạy đúng luật hủy thật, không lưu gì. Thời gian báo trước tính đến ngày nhận sớm nhất đơn từng có, không phải `pickup_at` hiện tại |
@@ -70,6 +71,10 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 | `POST /evidence` | Đăng nhập, `complaint.create_own` hoặc `delivery.manage`; 30 lần/giờ/người. Body là chính file ảnh như `POST /admin/media/images`. Trả `201 { name, url, content_type, size }`; đưa `name` vào `evidence` của khiếu nại |
 | `GET /evidence/{name}` | Người tải lên, khách chủ đơn có khiếu nại dùng ảnh, hoặc `delivery.manage`; người khác nhận `404`. `Cache-Control: private, no-store` |
 | `GET`/`PUT /me/profile` | Đăng nhập |
+| `GET /me/data-export` | Đăng nhập; 5 lần/giờ/người. File JSON (`Content-Disposition: attachment`): `account` (email, họ tên, SĐT), `bookings` (đúng `BookingDetail` khách thấy, kèm `deliveries`), `support`. Không có dữ liệu nội bộ. Có audit `customer.data_exported` (D50) |
+| `GET /me/account-closure` | `booking.read_own`. `{ request, blockers }`: yêu cầu đóng tài khoản gần nhất (đang chờ trước) và điều đang chặn một yêu cầu mới (`OPEN_BOOKING`, `MONEY_OPEN`, `OPEN_FEE`, `OPEN_SUPPORT`) |
+| `POST /me/account-closure` | `booking.read_own`, chỉ tài khoản khách hàng (`409 identity.not_customer`). Trả `201 ClosureRequest { id, status, requested_at, decided_at, note }`; bị chặn `409 retention.closure_blocked`; đã có yêu cầu chờ `409 retention.closure_open` |
+| `POST /me/account-closure/cancel` | Rút yêu cầu đang chờ của mình, `204`; không có thì `404` |
 | `GET`/`POST /me/support-requests` | Đăng nhập. `booking_code` phải là đơn của chính khách |
 
 ### Vận hành
@@ -94,7 +99,7 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 | `POST /bookings/{id}/refunds/{refund}/payout` | `payment.record` |
 | `POST /bookings/{id}/settle` | `refund.create` |
 | `POST /bookings/{id}/complete` | `booking.complete` |
-| `GET /ops/overview` | `booking.read_all` |
+| `GET /ops/overview` | `booking.read_all`. `counters.returns_to_book`: vận đơn chiều về cần đặt với hãng (0 với người không có `delivery.read_all`) |
 | `GET /ops/schedule?from&to` | `booking.read_all`. `to` là ngày cuối, được tính. Đơn chưa giao hiện `HANDOVER`, đơn đang thuê hiện `RETURN` |
 | `GET /ops/alerts` | `booking.read_all` hoặc `inventory.read`. Xem mục 6 |
 | `GET /inventory/assets?q&status&page` | `inventory.read` |
@@ -107,7 +112,7 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 | `POST /delivery-complaints/{id}/reject` `{ note }` | `delivery.manage`. Bắt buộc ghi chú, khách thấy |
 | `POST /delivery-complaints/{id}/replace` `{ note, shipment_code, date, window_id }` | `delivery.manage`. Giao bù miễn phí: giữ tài sản cùng size `READY` đến hết khoảng giữ hàng, ghi đã giao cho shipper với mã vận đơn đã đặt; hết hàng trả `409 inventory.insufficient` (khi đó hoàn tiền) |
 | `POST /delivery-complaints/{id}/refund` `{ note }` | `delivery.manage`. Hoàn tiền thuê theo tỷ lệ giá/ngày, làm tròn lên, mỗi món một lần; khoản hoàn chờ duyệt (`refund.approve`) |
-| `GET /delivery/tasks?open&page` | `delivery.read_all`. Vận đơn theo khung giờ; `open=true` (mặc định) chỉ còn vận đơn cần xử lý. Mỗi vận đơn có `actions` (`RECORD_SHIPMENT`, `MARK_READY`, `RECORD_EVENT`, `CLASSIFY_ATTEMPT`, `CLOSE`, `RECEIVE`, `CONFIRM_CANCELLED`), `awaiting_follow_up` (hãng đã ngừng thử) và `can_collect_at_store` |
+| `GET /delivery/tasks?open&to_book&page` | `delivery.read_all`. Vận đơn theo khung giờ; `open=true` (mặc định) chỉ còn vận đơn cần xử lý; `to_book=true` chỉ vận đơn chiều về chưa có mã mà còn `return_shipment_lead` (24 giờ) tới cuối khung lấy (D48). Mỗi vận đơn có `actions` (`RECORD_SHIPMENT`, `MARK_READY`, `RECORD_EVENT`, `CLASSIFY_ATTEMPT`, `CLOSE`, `RECEIVE`, `CONFIRM_CANCELLED`, `RECORD_ITEMS`, `RECORD_FINAL_FEE`), `awaiting_follow_up` (hãng đã ngừng thử), `can_collect_at_store`, và cho nhân viên: `carrier_fee_estimated`, `carrier_fee_final`, `to_book`, `items` (món vận đơn chở: `asset_id`, `asset_code`, `lost`, `damaged`) |
 | `POST /delivery/tasks/{id}/shipment` `{ shipment_code }` | `delivery.manage`. Chế độ thủ công (D43): nhân viên tạo vận đơn trên ứng dụng của hãng rồi nhập mã. Chiều giao chỉ khi đơn đã xác nhận |
 | `POST /delivery/tasks/{id}/ready` | `delivery.manage`. Kiện đã đóng gói |
 | `POST /delivery/tasks/{id}/events` `{ status, fault, gave_up, reason, at }` | `delivery.manage`. Chiều giao: `IN_TRANSIT`, `DELIVERED`, `DELIVERY_FAILED`; chiều về: `PICKUP_CONFIRMED`, `PICKUP_FAILED`, `IN_TRANSIT`. `DELIVERED` bắt đầu thời gian dùng của khách và có thể lùi hạn trả (kéo dài lịch giữ hàng nếu còn trống); `PICKUP_CONFIRMED` chấm dứt nghĩa vụ trả của khách. Lần thất bại có `gave_up` thì vận đơn chờ nhân viên chọn hướng xử lý (D42). `at` không được ở tương lai |
@@ -115,6 +120,8 @@ Quyền là quyền trong `identity`. "own" là chủ đơn. Truy cập đơn c�
 | `POST /delivery/tasks/{id}/close` `{ follow_up, reason, date, window_id }` | `delivery.manage`. Chỉ khi hãng đã ngừng thử. `NEW_SHIPMENT` tạo vận đơn mới miễn phí trong khung `window_id` của ngày `date`; `AT_STORE` chờ khách đến quầy; `END_BOOKING` (chiều giao) kết thúc đơn không giao được: lỗi khách giữ 70% tiền thuê và phí chiều giao, lỗi cửa hàng/hãng hoàn hết, hàng về kiểm tra |
 | `POST /delivery/tasks/{id}/collected` | `delivery.manage`. Khách nhận tại quầy kiện hãng không giao được |
 | `POST /delivery/tasks/{id}/received` | `delivery.manage`. Kiện chiều về đã đến cửa hàng: tài sản sang kiểm tra, tính phí trễ như trả tại quầy |
+| `POST /delivery/tasks/{id}/items` `{ outcome, asset_ids, reason }` | `delivery.manage`. Hãng làm mất (`LOST`) hoặc hỏng (`DAMAGED`) các món của vận đơn (D48); `asset_ids` phải thuộc `items` của vận đơn (`400 rentals.asset_mismatch`), lý do bắt buộc. Món mất: không tính phí cho khách, tài sản `MISSING`, allocation đóng; mất hết thì vận đơn `LOST`; món không còn ở chỗ hãng hoặc đã giải quyết: `409`. Món hỏng: đánh dấu, phí hư hỏng cần bằng chứng hư hỏng mới. Trả vận đơn |
+| `POST /delivery/tasks/{id}/final-fee` `{ amount }` | `delivery.manage`. Cước hãng tính thực tế cho vận đơn đã có mã hãng (`409` nếu chưa); ghi lại thì thay số. Không đổi phí khách. Trả vận đơn |
 | `POST /delivery/tasks/{id}/cancellation-confirmed` | `delivery.manage`. Hãng đã hủy vận đơn mà cửa hàng yêu cầu hủy khi đơn bị hủy |
 
 #### Sửa đơn (D10, D14, D45)
@@ -144,7 +151,11 @@ Chỉ đơn giao tận nơi đã được hãng giao, trong `complaint_window` (
 | `GET /admin/dashboard?range_days=` | `revenue.read` hoặc `policy.manage` |
 | `GET /admin/users?q&role&page` | `user.role_manage` |
 | `GET /admin/profile-retention?page&page_size` | `customer.profile_erase`. Hồ sơ khách của tài khoản không hoạt động 24 tháng, cũ nhất trước, kèm `blockers` (`OPEN_BOOKING`, `MONEY_OPEN`, `OPEN_FEE`, `OPEN_SUPPORT`); rỗng thì xóa được (D39) |
-| `POST /admin/users/{id}/profile-erase` (bắt buộc `reason`) | `customer.profile_erase`. Xóa họ tên và SĐT, trả `204`; còn `blockers` hoặc chưa đủ 24 tháng trả `409 retention.profile_kept`; không có hồ sơ trả `404` |
+| `POST /admin/users/{id}/profile-erase` (bắt buộc `reason`) | `customer.profile_erase`. Xóa họ tên và SĐT, cùng địa chỉ/SĐT người nhận phía khách của mọi vận đơn, nội dung ghi chú liên hệ, mô tả và ảnh khiếu nại (D50); trả `204`; còn `blockers` hoặc chưa đủ 24 tháng trả `409 retention.profile_kept`; không có hồ sơ trả `404` |
+| `GET /admin/account-closures` | `customer.profile_erase`. Yêu cầu đóng tài khoản đang chờ, cũ nhất trước, kèm `user_id`, `email`, `full_name`, `blockers` hiện tại (D50) |
+| `POST /admin/account-closures/{id}/complete` (bắt buộc `reason`) | `customer.profile_erase`. Đóng tài khoản: trạng thái `CLOSED`, thu hồi phiên, xóa dữ liệu cá nhân như trên; `204`. Còn `blockers`: `409 retention.closure_blocked`; đã quyết định: `409 retention.closure_decided` |
+| `POST /admin/account-closures/{id}/reject` (bắt buộc `reason`) | `customer.profile_erase`. Khách thấy lý do; `204` |
+| `POST /admin/terms` `{ version, title, body, reason }` | `policy.manage`. Đăng phiên bản điều khoản thuê mới và cho hiệu lực (bất biến; phiên bản trùng bị từ chối); `201` (D50) |
 | `GET /admin/audit-events?q&result&page` | `audit.read` |
 | `GET`/`POST`/`PUT /admin/catalog/items`, `/bundles` | `catalog.manage`. `category_ids` là danh sách có thứ tự, tối đa 10, danh mục đầu tiên hiện trên thẻ sản phẩm |
 | `POST /admin/media/images` | `catalog.manage`, 300 lần/giờ/người. Body là chính file ảnh (không multipart). Trả `201 { url, content_type, size }`; đưa `url` vào `images` của món hoặc bộ. Nội dung file quyết định định dạng: chỉ nhận JPEG, PNG, WebP, lỗi `media.unsupported_image`; quá `MEDIA_MAX_BYTES` hoặc quá 50 triệu điểm ảnh trả `media.file_too_large`. Ảnh tải lên nhưng không được lưu vào sản phẩm vẫn nằm trên ổ đĩa |
@@ -161,6 +172,7 @@ Chỉ đơn giao tận nơi đã được hãng giao, trong `complaint_window` (
 | `POST /admin/revenue/entries/{id}/reverse` (bắt buộc `reason`) | `revenue.record`. Chỉ bút toán tay: bút toán đơn thuê `409 tax.entry_not_manual`, đã đảo `409 tax.entry_reversed`. Trả `201` bút toán đảo |
 | `GET /admin/finance/cash-flow?from&to` | `revenue.read`. `received`, `refunded` theo phương thức và khoản trong kỳ; `position` là số dư hiện tại trên mọi đơn |
 | `GET /admin/finance/reconciliation?from&to` | `revenue.read`. Tối đa 366 ngày. Mỗi mục gồm `items` (tối đa 50) và `total`: `mismatched` (`NOT_RECOGNISED`, `OWED`, `OVERPAID`), `unreconciled`, `attention`, `unrecognised`, `other_charges` |
+| `GET /admin/finance/freight?from&to` | `payment.reconcile`. Vận đơn có cước thực tế, khung giờ bắt đầu trong khoảng (tối đa 366 ngày): `items[]` gồm `customer_fee`, `estimated`, `final`, `variance` (thực tế trừ ước tính), `within_tolerance` (trong `fee_tolerance`), `store_cost` (thực tế trừ phí khách); kèm `flagged` (số dòng quá ngưỡng) và `store_cost` (tổng) (D48) |
 | `GET /admin/finance/transactions?from&to&kind&reconciled&page` | `revenue.read`. Khoản thu và hoàn đã thành công theo lúc tiền đi; `kind` `PAYMENT`/`REFUND`, `reconciled` `true`/`false` |
 | `POST /admin/finance/transactions/{kind}/{id}/reconcile` | `payment.reconcile`. `kind` là `payment` hoặc `refund`; `{ statement_ref, note }`. Chưa thành công `409 payments.not_reconcilable`, đã đối soát `409 payments.already_reconciled`. Trả `201` |
 | `POST /admin/finance/reconciliations/{id}/revoke` (bắt buộc `reason`) | `payment.reconcile`. Trả `204`; giao dịch trở lại danh sách chưa đối soát |
@@ -170,7 +182,7 @@ Chỉ đơn giao tận nơi đã được hãng giao, trong `complaint_window` (
 | Phần | Hành vi hiện tại | Cần gì để chạy |
 |---|---|---|
 | Thanh toán trực tuyến | `online_payment_available: false`, `payment_options` rỗng. `POST /bookings/{id}/payment-sessions` và `GET /payment-sessions/{id}` trả `409 payments.gateway_unavailable`. Khách thanh toán tại quầy hoặc chuyển khoản, nhân viên ghi nhận | Chọn nhà cung cấp cổng, viết adapter và webhook (mục 4) |
-| Giao nhận tận nơi | Chạy ở chế độ thủ công (D43) khi đã nạp `config/delivery.yaml`; file hiện còn `???` (mã phường, địa chỉ cửa hàng) nên chưa bật. Không tích hợp hãng vận chuyển (D44). Khiếu nại sau khi nhận đã chạy (D47); chưa có đối soát cước | Điền cấu hình rồi chạy `cmd/policy -delivery` |
+| Giao nhận tận nơi | Chạy ở chế độ thủ công (D43) khi đã nạp `config/delivery.yaml`; file hiện còn `???` (mã phường, địa chỉ cửa hàng) nên chưa bật. Không tích hợp hãng vận chuyển (D44). Khiếu nại sau khi nhận (D47), mất/hỏng theo món, cước thực tế và nhắc chiều về (D48) đã chạy | Điền cấu hình rồi chạy `cmd/policy -delivery` |
 | Ưu đãi thành viên | Form không cho tạo `MEMBER_DISCOUNT` vì cần phân khúc khách | Định nghĩa phân khúc |
 
 ## 4. Thanh toán trực tuyến

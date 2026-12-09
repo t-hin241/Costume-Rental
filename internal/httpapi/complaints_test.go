@@ -271,3 +271,23 @@ func TestComplaintReplacementRacesForTheLastAsset(t *testing.T) {
 	}
 	s.noAssetHeldTwice()
 }
+
+// D49: the shop hears about a new complaint and the customer about each
+// decision, in the same transaction as the change.
+func TestComplaintEmails(t *testing.T) {
+	s := newShop(t)
+	s.f.Assets(s.c.JacketM, 1)
+	id, asset := s.delivered()
+	before := s.count(`SELECT count(*) FROM notification_outbox WHERE kind IN ('shop_new_complaint', 'complaint_rejected')`)
+	got := decode[complaintDetail](t, s.send(s.customer, "POST", "/bookings/"+id+"/delivery-complaints",
+		complaint("MISSING_ITEM", asset, "không thấy áo"), http.StatusCreated))
+	s.send(s.staff, "POST", "/delivery-complaints/"+got.Complaints[0].ID+"/reject", `{"note":"áo có trong kiện"}`, http.StatusOK)
+	for kind, want := range map[string]int{"shop_new_complaint": 1, "complaint_rejected": 1} {
+		if n := s.count(`SELECT count(*) FROM notification_outbox WHERE kind = $1`, kind); n < want {
+			t.Fatalf("%s emails = %d", kind, n)
+		}
+	}
+	if after := s.count(`SELECT count(*) FROM notification_outbox WHERE kind IN ('shop_new_complaint', 'complaint_rejected')`); after != before+2 {
+		t.Fatalf("complaint emails %d → %d, want two more", before, after)
+	}
+}

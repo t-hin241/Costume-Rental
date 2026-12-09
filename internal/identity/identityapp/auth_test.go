@@ -32,21 +32,21 @@ type outbox struct {
 	exists   []string
 }
 
-func (o *outbox) VerifyEmail(_ context.Context, email, token string, _ time.Time) error {
+func (o *outbox) VerifyEmail(_ context.Context, _ postgres.Querier, email, token string, _ time.Time) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.verifies = append(o.verifies, sentMail{email, token})
 	return nil
 }
 
-func (o *outbox) PasswordReset(_ context.Context, email, token string, _ time.Time) error {
+func (o *outbox) PasswordReset(_ context.Context, _ postgres.Querier, email, token string, _ time.Time) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.resets = append(o.resets, sentMail{email, token})
 	return nil
 }
 
-func (o *outbox) AccountExists(_ context.Context, email string) error {
+func (o *outbox) AccountExists(_ context.Context, _ postgres.Querier, email string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.exists = append(o.exists, email)

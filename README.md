@@ -13,6 +13,7 @@ Dự án ưu tiên vận hành đúng hơn tính năng rộng: không đặt tr�
 - Đặt thuê, giữ hàng có thời hạn, đổi lịch, hủy đơn có xem trước số tiền hoàn.
 - Quản lý đơn thuê, hồ sơ cá nhân, yêu cầu hỗ trợ.
 - Đăng ký có xác minh email, quên mật khẩu, xác thực hai lớp (TOTP) tùy chọn.
+- Email báo thay đổi của đơn và email nhắc trước giờ nhận, trước hạn trả, khi quá hạn. Email được lưu cùng thay đổi rồi mới gửi, nên không mất khi server khởi động lại.
 
 **Vận hành** (`/ops`)
 

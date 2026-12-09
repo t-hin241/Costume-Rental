@@ -50,7 +50,7 @@ var publicRoutes = []string{
 	"POST /api/v1/auth/login", "POST /api/v1/auth/login/mfa/enroll", "POST /api/v1/auth/login/mfa", "POST /api/v1/auth/logout",
 	"POST /api/v1/auth/password-reset", "POST /api/v1/auth/password-reset/confirm",
 	"GET /api/v1/catalog/categories", "GET /api/v1/catalog/packages", "GET /api/v1/catalog/offerings", "GET /api/v1/catalog/offerings/{kind}/{slug}",
-	"GET /api/v1/store/info", "GET /api/v1/store/calendar", "GET /api/v1/store/fulfillment-options", "GET /api/v1/policies/public", "GET /api/v1/media/{name}",
+	"GET /api/v1/store/info", "GET /api/v1/store/calendar", "GET /api/v1/store/fulfillment-options", "GET /api/v1/policies/public", "GET /api/v1/policies/terms", "GET /api/v1/media/{name}",
 	"POST /api/v1/availability", "POST /api/v1/quotes",
 }
 
@@ -105,6 +105,14 @@ func routes(s *shop, x sweepTarget) map[string]access {
 		"POST /api/v1/auth/mfa/disable":                               {allow: everyPerson, denyOnly: true, body: `{}`},
 		"GET /api/v1/me/bookings":                                     {allow: everyPerson},
 		"GET /api/v1/me/profile":                                      {allow: everyPerson},
+		"GET /api/v1/me/data-export":                                  {allow: everyPerson},
+		"GET /api/v1/me/account-closure":                              {allow: everyPerson},
+		"POST /api/v1/me/account-closure":                             {allow: everyPerson, denyOnly: true},
+		"POST /api/v1/me/account-closure/cancel":                      {allow: everyPerson, denyOnly: true},
+		"GET /api/v1/admin/account-closures":                          {allow: []string{admin}},
+		"POST /api/v1/admin/account-closures/{id}/complete":           {allow: []string{admin}, path: "/api/v1/admin/account-closures/no-such/complete", body: reason},
+		"POST /api/v1/admin/account-closures/{id}/reject":             {allow: []string{admin}, path: "/api/v1/admin/account-closures/no-such/reject", body: reason},
+		"POST /api/v1/admin/terms":                                    {allow: []string{admin}, denyOnly: true, body: `{}`},
 		"PUT /api/v1/me/profile":                                      {allow: everyPerson, denyOnly: true, body: `{}`},
 		"GET /api/v1/me/support-requests":                             {allow: everyPerson},
 		"POST /api/v1/me/support-requests":                            {allow: everyPerson, denyOnly: true, body: `{}`},
@@ -164,6 +172,8 @@ func routes(s *shop, x sweepTarget) map[string]access {
 		"POST /api/v1/delivery/tasks/{id}/classify":               {allow: front, path: task + "/classify", body: `{"attempt_id":"a","fault":"CUSTOMER","reason":"x"}`},
 		"POST /api/v1/delivery/tasks/{id}/cancellation-confirmed": {allow: front, path: task + "/cancellation-confirmed"},
 		"POST /api/v1/delivery/tasks/{id}/received":               {allow: front, path: task + "/received"},
+		"POST /api/v1/delivery/tasks/{id}/items":                  {allow: front, path: task + "/items", body: `{"outcome":"LOST","asset_ids":["x"],"reason":"x"}`},
+		"POST /api/v1/delivery/tasks/{id}/final-fee":              {allow: front, path: task + "/final-fee", body: `{"amount":{"amount":30000,"currency":"VND"}}`},
 		"POST /api/v1/delivery/tasks/{id}/close":                  {allow: front, path: task + "/close", body: `{"follow_up":"AT_STORE","reason":"x"}`},
 		"POST /api/v1/delivery/tasks/{id}/collected":              {allow: front, path: task + "/collected"},
 		"GET /api/v1/ops/overview":                                {allow: office},
@@ -214,6 +224,7 @@ func routes(s *shop, x sweepTarget) map[string]access {
 		"POST /api/v1/admin/revenue/entries/{id}/reverse": {allow: approvers, path: "/api/v1/admin/revenue/entries/no-such-entry/reverse", body: reason},
 		"GET /api/v1/admin/finance/cash-flow":             {allow: approvers, path: "/api/v1/admin/finance/cash-flow?from=2026-11-01&to=2026-11-30"},
 		"GET /api/v1/admin/finance/reconciliation":        {allow: approvers, path: "/api/v1/admin/finance/reconciliation?from=2026-11-01&to=2026-11-30"},
+		"GET /api/v1/admin/finance/freight":               {allow: approvers, path: "/api/v1/admin/finance/freight?from=2026-11-01&to=2026-11-30"},
 		"GET /api/v1/admin/finance/transactions":          {allow: approvers, path: "/api/v1/admin/finance/transactions?from=2026-11-01&to=2026-11-30"},
 		"POST /api/v1/admin/finance/transactions/{kind}/{id}/reconcile": {allow: approvers, path: "/api/v1/admin/finance/transactions/payment/no-such-payment/reconcile",
 			body: `{"statement_ref":"x","note":""}`},
@@ -228,7 +239,7 @@ func routes(s *shop, x sweepTarget) map[string]access {
 func (a *api) ledgerFacts() string {
 	a.t.Helper()
 	facts := make([]string, 0, 15)
-	for _, table := range []string{"bookings", "booking_transitions", "booking_modifications", "booking_contact_notes", "delivery_complaints", "evidence_files", "payments", "refunds", "ledger_charges", "fee_assessments",
+	for _, table := range []string{"bookings", "booking_transitions", "booking_modifications", "booking_contact_notes", "account_closure_requests", "delivery_complaints", "evidence_files", "payments", "refunds", "ledger_charges", "fee_assessments",
 		"allocations", "assets", "asset_status_changes", "user_roles", "promotion_campaigns", "catalog_items"} {
 		facts = append(facts, fmt.Sprintf("%s=%d", table, a.count(`SELECT count(*) FROM `+table)))
 	}

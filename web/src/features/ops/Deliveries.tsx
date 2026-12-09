@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { QueryState } from '../../components/feedback';
 import { Card, EmptyState, PageHeader, Pagination, Skeleton, StatusBadge, Tabs } from '../../components/ui';
 import { complaintApi, deliveryApi } from '../../lib/api/endpoints';
@@ -34,11 +34,12 @@ function ComplaintQueue() {
 
 /** Every shipment by window: those still needing work first (decision D43). */
 export default function Deliveries() {
-  const [scope, setScope] = useState<'open' | 'all'>('open');
+  const [params] = useSearchParams();
+  const [scope, setScope] = useState<'open' | 'to_book' | 'all'>(params.get('to_book') ? 'to_book' : 'open');
   const [page, setPage] = useState(1);
   const board = useQuery({
     queryKey: ['deliveries', 'board', scope, page],
-    queryFn: () => deliveryApi.board({ open: scope === 'open', page, page_size: 20 }),
+    queryFn: () => deliveryApi.board({ open: scope !== 'all', to_book: scope === 'to_book', page, page_size: 20 }),
   });
   return (
     <>
@@ -46,7 +47,7 @@ export default function Deliveries() {
       <div className="stack">
         <ComplaintQueue />
         <Tabs label="Phạm vi" value={scope} onChange={(v) => { setScope(v); setPage(1); }}
-          options={[{ value: 'open', label: 'Cần xử lý' }, { value: 'all', label: 'Tất cả' }]} />
+          options={[{ value: 'open', label: 'Cần xử lý' }, { value: 'to_book', label: 'Cần đặt vận đơn lấy hàng' }, { value: 'all', label: 'Tất cả' }]} />
         <QueryState query={board} skeleton={<Skeleton height={260} />}>
           {(data) => data.items.length === 0 ? <EmptyState icon="truck" title="Không có vận đơn nào cần xử lý" /> : (
             <div className="stack">
