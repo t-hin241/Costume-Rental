@@ -86,6 +86,7 @@ cmd/
   migrate/           chạy migration
   policy/            nạp chính sách từ file YAML vào database
   bootstrap-admin/   tạo tài khoản quản trị đầu tiên
+  media-scrub/       xóa metadata máy ảnh (EXIF, GPS) khỏi ảnh đã tải lên trước đây, chạy một lần
 internal/            các module domain và hạ tầng (platform/)
   platform/postgres/migrations/   migration SQL có đánh số phiên bản
 web/                 giao diện React

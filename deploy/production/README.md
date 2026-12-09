@@ -219,6 +219,7 @@ Dùng được, với cùng lệnh qua Git Bash (`sh deploy/production/dc ...`),
 
 ## 10. Vận hành khác
 
+- **Xóa metadata ảnh cũ (một lần, D55):** ảnh tải lên từ nay đã được bỏ EXIF/GPS; ảnh có sẵn trên volume thì chạy `sh deploy/production/dc run --rm -T media-scrub` sau lần deploy đầu có lệnh này. Chạy lại không đổi gì.
 - **Log:** `sh deploy/production/dc logs -f api` hoặc `... caddy` (access log JSON, Cookie/Authorization đã bị Caddy che). Mỗi container giữ tối đa 5 × 10 MB.
 - **Sửa Caddyfile:** `sh deploy/production/dc restart caddy` (admin API tắt nên không có reload nóng).
 - **Rotate secret:**

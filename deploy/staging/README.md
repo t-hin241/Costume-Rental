@@ -226,6 +226,7 @@ Kiểm tra monitor:
 
 ## 8. Vận hành khác
 
+- **Xóa metadata ảnh cũ (một lần, D55):** ảnh tải lên từ nay đã được bỏ EXIF/GPS; ảnh có sẵn trên volume thì chạy `sh deploy/staging/dc run --rm -T media-scrub` sau lần deploy đầu có lệnh này. Chạy lại không đổi gì.
 - **Log:** `sh deploy/staging/dc logs -f api`. Mỗi container giữ tối đa 5 × 10 MB.
 - **Thêm hoặc bớt người thử:** sửa policy của Access application, không cần deploy lại.
 - **Rotate token tunnel:** Zero Trust → Tunnels → Refresh token. Sửa `CLOUDFLARE_TUNNEL_TOKEN`, rồi `sh deploy/staging/dc up -d cloudflared`.

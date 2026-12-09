@@ -55,6 +55,15 @@ func (c CredentialPolicy) CheckPassword(field, password string) error {
 	return nil
 }
 
+// SessionRetention is how long a session that ended (expired or revoked) is
+// kept for investigation before it is deleted (decision D55). The latest
+// session of each user stays whatever its age: it is the "last seen" of the
+// user list and a mark of activity for the profile retention rule (D39).
+const SessionRetention = 30 * 24 * time.Hour
+
+// SessionPurgeBefore is the end time before which a session may go.
+func SessionPurgeBefore(now time.Time) time.Time { return now.Add(-SessionRetention) }
+
 // SessionLimits bound one session: an absolute lifetime from login and an
 // idle timeout since the last request.
 type SessionLimits struct {

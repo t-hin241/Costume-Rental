@@ -179,6 +179,7 @@ func run(ctx context.Context) error {
 	go sweepRateLimits(ctx, limiter, httpCfg.RateLimits.LongestWindow())
 	go expireHolds(ctx, rentalSvc)
 	go purgeSupport(ctx, httpCfg.Services.Retention)
+	go purgeExpired(ctx, svc, httpCfg.Services.Media)
 	go recognizeRevenue(ctx, httpCfg.Services.Tax)
 	dispatcher, err := notifications.NewDispatcher(pool, secrets, smtpSender, notifications.DefaultDispatchConfig())
 	if err != nil {
@@ -279,6 +280,47 @@ func purgeSupport(ctx context.Context, retention *retentionapp.Service) {
 				if n < batch {
 					break
 				}
+			}
+		}
+	}
+}
+
+// purgeExpired deletes, once an hour, spent tokens, login challenges and
+// sessions past their retention, and uploaded files nothing uses after their
+// grace period (decision D55). Batches are bounded and safe to repeat.
+func purgeExpired(ctx context.Context, identities *identityapp.Service, files *mediaapp.Service) {
+	const batch, maxBatches, maxFiles = 500, 20, 1000
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			for range maxBatches {
+				passCtx, cancel := context.WithTimeout(ctx, time.Minute)
+				p, err := identities.PurgeSpent(passCtx, batch)
+				cancel()
+				if err != nil {
+					slog.Error("sign-in record purge failed", "error", err)
+					break
+				}
+				if p.Total() > 0 {
+					slog.Info("spent sign-in records purged", "reset_tokens", p.ResetTokens, "verify_tokens", p.VerifyTokens,
+						"challenges", p.Challenges, "sessions", p.Sessions)
+				}
+				if max(p.ResetTokens, p.VerifyTokens, p.Challenges, p.Sessions) < batch {
+					break
+				}
+			}
+			passCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+			n, err := files.SweepOrphans(passCtx, maxFiles)
+			cancel()
+			if n.Images+n.Evidence > 0 {
+				slog.Info("unused media files deleted", "images", n.Images, "evidence", n.Evidence)
+			}
+			if err != nil {
+				slog.Error("media orphan sweep failed", "error", err)
 			}
 		}
 	}

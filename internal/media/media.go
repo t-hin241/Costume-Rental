@@ -19,6 +19,14 @@ import (
 // maxPixels bounds what a browser must decode to show one picture.
 const maxPixels = 50_000_000
 
+// OrphanGrace is how long an uploaded file nothing uses is kept before it is
+// deleted (decision D55): time for staff to finish the product they are
+// writing, or for a customer to send the complaint the photo is for.
+const OrphanGrace = 7 * 24 * time.Hour
+
+// OrphanBefore is the upload time before which an unused file is deleted.
+func OrphanBefore(now time.Time) time.Time { return now.Add(-OrphanGrace) }
+
 var (
 	ErrUnsupportedImage = domainerr.New(domainerr.KindInvalid, "media.unsupported_image", "only JPEG, PNG and WebP images are accepted")
 	ErrFileTooLarge     = domainerr.New(domainerr.KindInvalid, "media.file_too_large", "the file is too large")
@@ -98,6 +106,12 @@ type File struct {
 	ModTime time.Time
 }
 
+// Entry is a stored file as a listing shows it.
+type Entry struct {
+	Name    string
+	ModTime time.Time
+}
+
 // Store keeps uploaded files. Names are already validated.
 type Store interface {
 	// Put writes the whole file or nothing.
@@ -105,4 +119,7 @@ type Store interface {
 	// Open reads a file; a missing one matches ErrNotFound.
 	Open(ctx context.Context, name string) (File, error)
 	Delete(ctx context.Context, name string) error
+	// List returns the files directly in the store. A name may be anything,
+	// such as a partly written file: callers keep to FormatOf names.
+	List(ctx context.Context) ([]Entry, error)
 }

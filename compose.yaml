@@ -71,6 +71,16 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  # One-off (D55): strips camera metadata from images uploaded before uploads did it.
+  media-scrub:
+    <<: *api
+    profiles: [tools]
+    entrypoint: [/app/media-scrub]
+    environment:
+      MEDIA_DIR: /data/media
+    volumes:
+      - media-data:/data/media
+
   api:
     <<: *api
     build:
